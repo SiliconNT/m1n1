@@ -1,4 +1,4 @@
-This is the SiliconNT project's fork of m1n1. Its work is on the `siliconnt/*` branches; `main` follows AsahiLinux/m1n1.
+This is the SiliconNT project's fork of m1n1. `main` is AsahiLinux/m1n1 with the project's work on top. Each plan of the project changes this repository on a branch `p<NNNN>`, made from `main`, and each group of a plan works on a branch `p<NNNN>-g<N>`, made from the plan's branch.
 
 When changing upstream's files, keep to upstream's style and keep the change small.
 
