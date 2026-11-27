@@ -1481,34 +1481,24 @@ class HV(Reloadable):
             print(f"Mapping MMIO range: {r.parent_addr:#x} .. {r.parent_addr + r.size:#x}")
             self.add_tracer(irange(r.parent_addr, r.size), "HW", TraceMode.OFF)
 
+        # ...except AIC, which only the hypervisor has (src/hv/hv_vgic.c)
+        aic = self.adt["/arm-io/aic"]
+        for i in range(len(aic.reg)):
+            start, size = aic.get_reg(i)
+            self.add_tracer(irange(start, align_up(size, 0x1000)), "AIC", TraceMode.RESERVED)
+
         hcr = HCR(self.u.mrs(HCR_EL2))
         if self.novm:
             hcr.VM = 0
             hcr.AMO = 0
-        else:
-            hcr.TACR = 1
         hcr.TIDCP = 0
         hcr.TVM = 0
         hcr.FMO = 1
         # IRQs go to EL2 (src/hv/hv_vgic.c); the guest gets GIC virtual interrupts
         hcr.IMO = 1
-        hcr.TTLBOS = 1
         self.u.msr(HCR_EL2, hcr.value)
 
-        # Trap dangerous things
-        hacr = HACR(0)
-        if not self.novm:
-            #hacr.TRAP_CPU_EXT = 1
-            #hacr.TRAP_SPRR = 1
-            #hacr.TRAP_GXF = 1
-            hacr.TRAP_CTRR = 1
-            hacr.TRAP_EHID = 1
-            hacr.TRAP_HID = 1
-            hacr.TRAP_ACC = 1
-            hacr.TRAP_IPI = 1
-            hacr.TRAP_SERROR_INFO = 1 # M1RACLES mitigation
-            hacr.TRAP_PM = 1
-        self.u.msr(HACR_EL2, hacr.value)
+        self.u.msr(HACR_EL2, HACR(0).value)
 
         # enable and route debug exceptions to EL2
         mdcr = MDCR(0)

@@ -3,7 +3,7 @@
 /*
  * EL1 test guest: which core does AIC report a line to, and does every event of a line that
  * software raises arrive as its SPI (src/hv/hv_vgic.c), when some cores run the guest, all of
- * them do, or the others only run m1n1 (SiliconNT R50, docs/findings/0098, conclusion 19); when
+ * them do, or the others only run m1n1 (SiliconNT R50, docs/findings/0098); when
  * two or three lines are raised at once; and when the boot core has turned itself off (R51).
  *
  * One line of the table of AIC lines and SPIs is raised with the software trigger of AIC over

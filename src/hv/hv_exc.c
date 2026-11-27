@@ -172,7 +172,7 @@ void hv_exc_init(void)
 /*
  * Take the big hypervisor lock, and count how long this core waited for it. Whether the cores
  * keep each other waiting is measured before anything is done about it (SiliconNT
- * docs/findings/0100, conclusion 11).
+ * docs/findings/0100).
  */
 void hv_lock(void)
 {
@@ -586,8 +586,7 @@ static void hv_exc_entry(void)
      * Enable SErrors in the HV, but only if not already pending, and only once the lock is held.
      * A core may wait for it for good, behind one that has stopped the guest and shows why
      * (hv_stop.c): an SError taken in EL2 restarts the machine (exc_serr()), and what is shown
-     * would be gone. Until the lock is held one stays pending (SiliconNT docs/findings/0100,
-     * conclusion 8).
+     * would be gone. Until the lock is held one stays pending (SiliconNT docs/findings/0100).
      */
     if (!(mrs(ISR_EL1) & 0x100))
         sysop("msr daifclr, 4");

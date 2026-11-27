@@ -2,7 +2,7 @@
 
 /*
  * EL1 test guest for execution tracking on several cores at once (src/hv/hv_xtrack.c,
- * SiliconNT R51, docs/findings/0100 conclusions 6 and 18): several cores execute the same page
+ * SiliconNT R51, docs/findings/0100): several cores execute the same page
  * of code over and over while another core writes into it and reads it, with a plain load and
  * with LD1, for minutes. Execution tracking has to keep up without stopping the guest, every
  * core that executes has to get on, and every read has to give what is in memory, the word that

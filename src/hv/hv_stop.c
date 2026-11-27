@@ -2,7 +2,7 @@
 
 /*
  * What the hypervisor does when it has to stop its guest and there is no host to tell
- * (SiliconNT docs/DESIGN.md, "停下客户机"; docs/findings/0068 and 0069).
+ * (SiliconNT docs/design/stop-guest.md; docs/findings/0068 and 0069).
  *
  * Everything that stops the guest for good ends up in uartproxy_run(), which tells the host
  * why and waits for its answer: _hv_exc_proxy() of hv_exc.c, for the guest's exceptions and
@@ -30,18 +30,22 @@
 
 /*
  * A host listens on the port the proxy talks over when it has loaded the guest, with its own
- * loader or with P_SELFBOOT_RUN (src/proxy.c). Not when m1n1 has started the guest by itself,
- * and not when the host said with P_SELFBOOT_RUN that it is not staying: selfboot_enter() of
- * src/selfboot_run.c takes the proxy's usage off every port then, and uartproxy_iodev is the
- * UART, or the USB port the command came over.
- *
- * So it is settled before the guest runs, and plugging the cable in or out afterwards changes
- * nothing. hv_tick() asks the same, for whether a byte on that port is a host that wants the
- * guest stopped.
+ * loader (P_HV_INIT) or with P_SELFBOOT_RUN (src/proxy.c). Not when m1n1 has started the guest
+ * by itself, and not when the host said with P_SELFBOOT_RUN that it is not staying. hv_init()
+ * is told which, so it is settled before the guest runs, and plugging the cable in or out
+ * afterwards changes nothing.
  */
+static enum hv_host stop_host;
+
+void hv_stop_init(enum hv_host host)
+{
+    stop_host = host;
+}
+
+/* hv_tick() asks too, for whether a byte on that port is a host that wants the guest stopped */
 bool hv_has_host(void)
 {
-    return iodev_get_usage(uartproxy_iodev) & USAGE_UARTPROXY;
+    return stop_host == HV_HOST_CONNECTED;
 }
 
 /* What the host would have been told, in words */

@@ -2,7 +2,7 @@
 
 /*
  * How the guests of sgitest-head.S get onto their other CPUs: PSCI CPU_ON, as the Windows kernel
- * does it (HalpInterruptStartProcessor, SiliconNT docs/findings/0097, conclusion 11), of the
+ * does it (HalpInterruptStartProcessor, SiliconNT docs/findings/0097), of the
  * hypervisor (src/hv/hv_psci.c).
  *
  * The loader says for each slot which Redistributor frame is that CPU's (hdr_cpu_frame); the

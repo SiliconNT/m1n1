@@ -5,6 +5,7 @@
 
 #include "types.h"
 #include "xnuboot.h"
+#include "hv.h"
 
 /*
  * Starting the SiliconNT firmware from files of the internal SSD, without a host: the part
@@ -64,7 +65,7 @@ int selfboot_layout_init(struct selfboot_layout *l, u64 phys_base, const struct 
 
 /*
  * How much m1n1 keeps for itself between where its heap ends and guest RAM, for the
- * hypervisor (SiliconNT docs/DESIGN.md, "目标机自己开机" 1): the shadow pages of execution
+ * hypervisor (SiliconNT docs/design/self-boot.md, "m1n1 自己装载"): the shadow pages of execution
  * tracking (XT_MAX_PAGES pages of XT_PAGE, src/hv/hv_xtrack.c), a stage 2 table of 4 KB for
  * every 2 MB of memory, and room for the rest. mem_size is all the memory there is,
  * mem_size_actual of the boot arguments. run_firmware.py keeps the same for ProxyUtils.
@@ -98,11 +99,6 @@ void selfboot_boot_args(struct boot_args *out, const struct boot_args *cur,
  */
 int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l);
 /*
- * One more entry of /chosen/memory-map in that copy: one of the spare entries iBoot leaves
- * gets the name and the range. selfboot_adt() adds RAMDisk and AICToGIC with it.
- */
-int selfboot_adt_add_range(void *dest, const char *name, u64 base, u64 bytes);
-/*
  * The node at `path` of that copy loses its name: the value of its property "name" becomes
  * zeroes, of the same length, so that the tree keeps its size and nothing in it moves, and
  * nothing that looks for the node by its path finds it. Nothing is done if m1n1's tree has no
@@ -121,11 +117,10 @@ int selfboot_adt_unname(void *dest, const char *path);
 
 /*
  * selfboot_files.c, in a build with CHAINLOADING: reads the two files from the partition to
- * where the layout has them, and checks them, the boot disk with check_disk. Starting and
- * stopping the SSD controller is the caller's.
+ * where the layout has them, and checks them. Starting and stopping the SSD controller is the
+ * caller's.
  */
-int selfboot_read_files(struct selfboot_layout *l, const char *part_uuid,
-                        int (*check_disk)(const void *, u64));
+int selfboot_read_files(struct selfboot_layout *l, const char *part_uuid);
 
 /*
  * For payload.c, in a build with CHAINLOADING. Reads the two files from the partition into
@@ -140,12 +135,11 @@ int selfboot_run(const char *part_uuid);
 /*
  * The same, for the proxy, when a host has put the two files where the layout above
  * phys_base has them: nothing is read. phys_base has to leave m1n1 as much above its heap as
- * selfboot_run() does. host_iodev is the port m1n1 talks to the host over;
- * it stays a console, and what the guest writes to its UART goes there too. Or it is
- * SELFBOOT_NO_HOST: the host is not staying, and the guest runs as if m1n1 had read the files
+ * selfboot_run() does. With HV_HOST_CONNECTED the port m1n1 talks to the host over,
+ * uartproxy_iodev, stays a console, and what the guest writes to its UART goes there too.
+ * With HV_HOST_NONE the host is not staying, and the guest runs as if m1n1 had read the files
  * itself (SiliconNT docs/findings/0068, how R37 tests a machine without a host).
  */
-#define SELFBOOT_NO_HOST (-1)
-int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, int host_iodev);
+int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, enum hv_host host);
 
 #endif

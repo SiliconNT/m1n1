@@ -109,7 +109,7 @@ bool hv_vgic_ranges_free(void);
  * that is a line this AIC has; in ascending order, each once. The k-th is SPI
  * HV_AICMAP_FIRST_SPI + k.
  * The firmware is handed the same table, version 1: the version, the count, the lines, each
- * 32 bits (SiliconNT docs/DESIGN.md: the vGIC of the EL2 layer, and the firmware).
+ * 32 bits (SiliconNT docs/design/el2-gic.md and firmware.md, "中断号对照表").
  */
 #define HV_AICMAP_VERSION   1
 #define HV_AICMAP_FIRST_SPI 32
@@ -147,8 +147,11 @@ void hv_vgic_cpu_off(void);
 /* AIC enabled for the guest, right before it is entered; as it was, once it has been left */
 void hv_vgic_start(void);
 void hv_vgic_stop(void);
-/* Whether hv_vgic_init() has the table of hv_aicmap(): hv_start() does not enter a guest unless */
-bool hv_vgic_has_aicmap(void);
+/*
+ * Whether hv_vgic_init() has the table of hv_aicmap() and the Distributor and the
+ * Redistributors mapped: hv_start() does not enter a guest unless
+ */
+bool hv_vgic_ready(void);
 void hv_vgic_ppi_level(u32 intid, bool high);
 bool hv_vgic_handle_irq(void);
 void hv_vgic_send_sgi(u64 val);
@@ -188,27 +191,33 @@ void hv_dbg_report(void);
  * Execution tracking: a page of the guest is scanned before it first executes, and the core
  * executes a copy of it in which what had to be replaced is replaced (hv_xtrack.c)
  */
-int hv_pt_xtrack(void);
+void hv_pt_xtrack(void);
 bool hv_pt_xtrack_on(void);
-#define HV_XPAGE_UNSCANNED 0 // data: read and written, not executed; the guest's page
-#define HV_XPAGE_SCANNED   1 // code, nothing replaced: read and executed; the guest's page
-#define HV_XPAGE_INVALID   2 // an invalid entry, while the page goes from one state to another
-#define HV_XPAGE_XONLY     3 // code with replaced instructions: executed only; a shadow page
+/* The state of a page of memory; the first three are what its stage 2 entry says (hv_vm.c) */
+enum hv_xpage {
+    HV_XPAGE_UNSCANNED, // data: read and written, not executed; the guest's page
+    HV_XPAGE_SCANNED,   // code, nothing replaced: read and executed; the guest's page
+    HV_XPAGE_XONLY,     // code with replaced instructions: executed only; a shadow page
+    HV_XPAGE_INVALID,   // an invalid entry, while the page goes from one state to another
+};
 int hv_pt_scanned(u64 ipa, u64 *pa);
-int hv_pt_set_scanned(u64 ipa, int state, u64 pa);
+int hv_pt_set_scanned(u64 ipa, enum hv_xpage state, u64 pa);
 u64 hv_pt_switch_count(void);
-#define HV_XTRACK_NONE  0
-#define HV_XTRACK_RETRY 1
-#define HV_XTRACK_STOP  2
-#define HV_XTRACK_SKIP  3
+/* What became of a data abort on memory, see hv_xtrack_dabort() */
+enum hv_xtrack_result {
+    HV_XTRACK_NONE,
+    HV_XTRACK_RETRY,
+    HV_XTRACK_STOP,
+    HV_XTRACK_SKIP,
+};
 /* The smallest data cache line that cache maintenance here can do with, see hv_xtrack_line() */
 #define HV_XTRACK_LINE 64UL
 void hv_xtrack_init(void);
 void hv_xtrack_init_cpu(int cpu);
 u64 hv_xtrack_line(void);
-int hv_xtrack_start(void);
+void hv_xtrack_start(void);
 bool hv_xtrack_iabort(struct exc_info *ctx);
-int hv_xtrack_dabort(struct exc_info *ctx, u64 ipa, bool is_write);
+enum hv_xtrack_result hv_xtrack_dabort(struct exc_info *ctx, u64 ipa, bool is_write);
 void hv_xtrack_report(void);
 
 /* AMCC interrupt filtering */
@@ -224,8 +233,14 @@ void virtio_put_buffer(u64 base, int qu, u32 id, u32 len);
 
 /*
  * Without a host (hv_stop.c): whether there is one, and what is done instead of telling it.
- * hv_stop_if_no_host() returns at once if there is a host, and does not return if not.
+ * hv_init() says whether there is, with hv_stop_init(). hv_stop_if_no_host() returns at once
+ * if there is a host, and does not return if not.
  */
+enum hv_host {
+    HV_HOST_CONNECTED, // a host listens on uartproxy_iodev while the guest runs
+    HV_HOST_NONE,
+};
+void hv_stop_init(enum hv_host host);
 bool hv_has_host(void);
 void hv_stop_if_no_host(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type);
 /* Restarting and powering off the machine (hv_power.c): they return only if it did not happen */
@@ -282,7 +297,7 @@ void hv_enable_genter_trap(void);
 void hv_disable_genter_trap(void);
 
 /* HV main */
-void hv_init(void);
+void hv_init(enum hv_host host);
 bool hv_cpus_ready(void);
 bool hv_cpu_power_init(void);
 void hv_start(void *entry, u64 regs[4]);

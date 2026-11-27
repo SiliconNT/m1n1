@@ -45,7 +45,7 @@ reg_code_end:
  * Turns the MMU and the caches of this core on, writes val to every 64-bit word of the page at
  * dev, which the tables of the caller map as Device-nGnRnE, and of the one at wb, which they
  * map as write-back memory, the way the Windows kernel writes a mailbox: DSB SY and no cache
- * maintenance (SiliconNT docs/findings/0097, conclusion 14). Then turns them off again. Uses
+ * maintenance (SiliconNT docs/findings/0097). Then turns them off again. Uses
  * no stack: what it wrote there with the caches on would be missing once they are off.
  */
     .globl  mailbox_write

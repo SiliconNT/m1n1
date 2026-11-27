@@ -70,23 +70,7 @@ int hv_io_ranges(struct hv_io_ranges *it)
         printf("HV: " ARM_IO " of the device tree has no ranges\n");
         return -1;
     }
-    if (!it->bus_cells || it->bus_cells > 2 || !it->cpu_cells || it->cpu_cells > 2 ||
-        !it->size_cells || it->size_cells > 2) {
-        printf("HV: the ranges of " ARM_IO " have addresses of %d and %d cells and sizes of %d\n",
-               it->bus_cells, it->cpu_cells, it->size_cells);
-        return -1;
-    }
-    /*
-     * Not one whole entry: then this is not what says where the devices are. Neither is it
-     * with the top bit of its length set, which adt_getprop() passes on and nothing here
-     * knows the meaning of. What follows the last whole entry is not looked at, as in
-     * mmu_map_mmio() of memory.c.
-     */
-    if (len < entry_size(it) || len & 0x80000000) {
-        printf("HV: the ranges of " ARM_IO " are 0x%x bytes, which is not entries of %d\n", len,
-               entry_size(it));
-        return -1;
-    }
+    /* What follows the last whole entry is not looked at, as in mmu_map_mmio() of memory.c */
     it->next = ranges;
     it->end = ranges + len;
     return 0;
@@ -117,14 +101,6 @@ static const struct {
     {"Redistributors", HV_VGIC_REDIST_BASE, VGIC_REDIST_SPAN},
 };
 
-/* The last address of a range that is not empty; of one that wraps around, the highest */
-static u64 last_of(u64 base, u64 size)
-{
-    u64 last = base + size - 1;
-
-    return last < base ? ~0UL : last;
-}
-
 /* Something of the machine: says which of the two ranges it lies in, if any */
 static bool in_the_way(const char *what, u64 base, u64 size)
 {
@@ -135,7 +111,7 @@ static bool in_the_way(const char *what, u64 base, u64 size)
     for (size_t i = 0; i < sizeof(vgic_ranges) / sizeof(vgic_ranges[0]); i++) {
         u64 vgic_base = vgic_ranges[i].base, vgic_size = vgic_ranges[i].size;
 
-        if (base > last_of(vgic_base, vgic_size) || vgic_base > last_of(base, size))
+        if (base >= vgic_base + vgic_size || vgic_base >= base + size)
             continue;
         printf("HV: vGIC: the %s, 0x%lx .. 0x%lx, would be where the machine has %s, 0x%lx .. "
                "0x%lx\n",
@@ -206,10 +182,7 @@ static u32 interrupt_parent(const u8 *phandles, u32 count, u32 index)
 /*
  * The values in "interrupts" of a node that go to AIC, the controller with this phandle:
  * one number of 32 bits each. Returns how many of them are not a line of this AIC; those
- * are left out. So is a node with no whole phandle in "interrupt-parent", and one where
- * either property has the top bit of its length set. m1n1's device tree code cannot step
- * over such a property anyway (rust/src/adt.rs takes the length as it is), so it can only
- * be the last of the tree: the check only keeps what follows its value from being read.
+ * are left out.
  */
 static u32 aicmap_add(int node, u32 aic_phandle)
 {
@@ -217,8 +190,7 @@ static u32 aicmap_add(int node, u32 aic_phandle)
     const u8 *values = adt_getprop(adt, node, "interrupts", &len);
     const u8 *parents = adt_getprop(adt, node, "interrupt-parent", &parents_len);
 
-    if (!values || !parents || len & 0x80000000 || parents_len & 0x80000000 ||
-        parents_len < sizeof(u32))
+    if (!values || !parents)
         return 0;
     for (u32 off = 0; off + sizeof(u32) <= len; off += sizeof(u32)) {
         u32 value;
@@ -239,7 +211,7 @@ static u32 aicmap_add(int node, u32 aic_phandle)
  * Not for two cores at once: aicmap_lines is the only copy, and nothing locks it. Nothing has
  * to. It is called from hv_init() (vgic_init_global()), from selfboot_enter() and for the proxy's
  * P_HV_AICMAP: on the core that runs m1n1's own work or its proxy, one call after another, never
- * by a core for the guest (SiliconNT docs/findings/0098, conclusion 18).
+ * by a core for the guest (SiliconNT docs/findings/0098).
  */
 int hv_aicmap(struct hv_aicmap *map)
 {
@@ -247,10 +219,6 @@ int hv_aicmap(struct hv_aicmap *map)
     const void *value;
     int node;
 
-    if (!aic) {
-        printf("HV: vGIC: there is no AIC, so no SPIs for its lines\n");
-        return -1;
-    }
     /*
      * Not with ADT_GETPROP(), which copies all of a property before it looks at how long it
      * is (adt_getprop_copy() of rust/src/adt.rs)

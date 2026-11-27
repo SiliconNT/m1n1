@@ -230,57 +230,14 @@ static int set_range(void *dest, int node, const char *name, u64 base, u64 size)
 }
 
 /*
- * The entries load_firmware() of run_firmware.py sets. There the tree is taken apart and
- * built again, with RAMDisk as a new entry. Here it stays as it is: one of the spare entries
- * iBoot leaves, base and size 0, gets the name and the range. The functions of adt.h look at
- * m1n1's tree only, so that is where the entries are looked up; the copy is what is written.
+ * One more entry of /chosen/memory-map, the node, in the copy at dest: one of the spare entries
+ * iBoot leaves gets the name and the range
  */
-int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l)
+static int add_range(void *dest, int node, const char *name, u64 base, u64 bytes)
 {
-    int node = adt_path_offset(adt, MEMORY_MAP);
-    if (node < 0) {
-        printf("selfboot: no " MEMORY_MAP " in the device tree\n");
-        return -1;
-    }
-
-    memcpy(dest, adt, size);
-
-    if (set_range(dest, node, "DeviceTree", l->adt_base, l->adt_size) < 0 ||
-        set_range(dest, node, "BootArgs", l->bootargs, SELFBOOT_BOOTARGS_SIZE) < 0)
-        return -1;
-
-    /* The size of each in bytes, not rounded: of the table, what the firmware is to read */
-    if (selfboot_adt_add_range(dest, RAMDISK, l->disk_base, l->disk_size) < 0)
-        return -1;
-    return selfboot_adt_add_range(dest, AICTOGIC, l->aicmap, l->aicmap_size);
-}
-
-int selfboot_adt_unname(void *dest, const char *path)
-{
-    int node = adt_path_offset(adt, path);
-    const struct adt_property *prop;
-
-    if (node < 0)
-        return 0;
-    prop = adt_get_property(adt, node, "name");
-    if (!prop) {
-        printf("selfboot: %s has no property name\n", path);
-        return -1;
-    }
-    memset(copy_of(dest, prop)->value, 0, prop->size);
-    return 0;
-}
-
-int selfboot_adt_add_range(void *dest, const char *name, u64 base, u64 bytes)
-{
-    int node = adt_path_offset(adt, MEMORY_MAP);
     struct adt_property *entry = NULL;
     u64 range[2];
 
-    if (node < 0 || strlen(name) >= sizeof(entry->name)) {
-        printf("selfboot: " MEMORY_MAP " cannot have an entry %s\n", name);
-        return -1;
-    }
     /* Whether an entry is still spare is in the copy: an earlier call may have taken it */
     ADT_FOREACH_PROPERTY(adt, node, prop)
     {
@@ -306,5 +263,47 @@ int selfboot_adt_add_range(void *dest, const char *name, u64 base, u64 bytes)
     range[0] = base;
     range[1] = bytes;
     memcpy(entry->value, range, sizeof(range));
+    return 0;
+}
+
+/*
+ * The entries load_firmware() of run_firmware.py sets. There the tree is taken apart and
+ * built again, with RAMDisk as a new entry. Here it stays as it is: one of the spare entries
+ * iBoot leaves, base and size 0, gets the name and the range. The functions of adt.h look at
+ * m1n1's tree only, so that is where the entries are looked up; the copy is what is written.
+ */
+int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l)
+{
+    int node = adt_path_offset(adt, MEMORY_MAP);
+    if (node < 0) {
+        printf("selfboot: no " MEMORY_MAP " in the device tree\n");
+        return -1;
+    }
+
+    memcpy(dest, adt, size);
+
+    if (set_range(dest, node, "DeviceTree", l->adt_base, l->adt_size) < 0 ||
+        set_range(dest, node, "BootArgs", l->bootargs, SELFBOOT_BOOTARGS_SIZE) < 0)
+        return -1;
+
+    /* The size of each in bytes, not rounded: of the table, what the firmware is to read */
+    if (add_range(dest, node, RAMDISK, l->disk_base, l->disk_size) < 0)
+        return -1;
+    return add_range(dest, node, AICTOGIC, l->aicmap, l->aicmap_size);
+}
+
+int selfboot_adt_unname(void *dest, const char *path)
+{
+    int node = adt_path_offset(adt, path);
+    const struct adt_property *prop;
+
+    if (node < 0)
+        return 0;
+    prop = adt_get_property(adt, node, "name");
+    if (!prop) {
+        printf("selfboot: %s has no property name\n", path);
+        return -1;
+    }
+    memset(copy_of(dest, prop)->value, 0, prop->size);
     return 0;
 }

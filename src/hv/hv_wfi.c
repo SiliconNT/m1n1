@@ -89,7 +89,7 @@ void hv_wfi_init(void)
 /*
  * The vGIC is about to send an IPI to this core, which may be waiting here. The first since the
  * wait began counts: how late the wait ends after it is what a masked IPI costs, the event
- * stream being what ends the WFE at the latest (SiliconNT docs/findings/0098, conclusion 28).
+ * stream being what ends the WFE at the latest (SiliconNT docs/findings/0098).
  */
 void hv_wfi_ipi_sent(int cpu)
 {

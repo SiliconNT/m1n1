@@ -385,6 +385,13 @@ def print_aic_config(when):
               f"(enable bit {value & 1}, prefer-pcpu bit {(value >> 28) & 1})")
 
 if args.aic_line:
+    # The guest raises and lowers its lines with the software trigger of AIC itself, in place
+    # of a device. HV.init() has taken AIC from the guest; this one gets it back.
+    aic_node = hv.adt["/arm-io/aic"]
+    for i in range(len(aic_node.reg)):
+        start, size = aic_node.get_reg(i)
+        hv.del_tracer(irange(start, align_up(size, 0x1000)), "AIC")
+
     table = aic_table()
     for n, line in enumerate(args.aic_line):
         regs = aic_line(line, table)
@@ -424,10 +431,9 @@ hv.load_raw(bytes(image), entryoffset=0)
 if args.xtrack:
     # After the memory of the guest has been filled: HV.pt_update() maps it now, and turning
     # tracking on takes those mappings apart into pages before any core runs the guest, as
-    # run_firmware.py does (SiliconNT docs/findings/0099, conclusions 10 and 11)
+    # run_firmware.py does (SiliconNT docs/findings/0099)
     hv.pt_update()
-    if p.hv_xtrack() != 0:
-        sys.exit("The hypervisor refused to track execution")
+    p.hv_xtrack()
     print("Execution tracking: on")
 
 # Does nothing unless M1N1_PMU_RESET=1 (proxyclient/m1n1/hw/pmu.py)

@@ -7,7 +7,7 @@
  *
  * The loader (run_sgitest.py --aic-line) writes into the image header where the software
  * trigger of the line is set and cleared, its bit, and the SPI the table has for it. What
- * has to hold (SiliconNT docs/plans/0003, "做完的标准"):
+ * has to hold (SiliconNT docs/design/el2-gic.md, "AIC 上的屏蔽"):
  *
  *   - raised while the guest has not enabled its SPI: nothing arrives
  *   - enabled: the SPI arrives, with the number of the table

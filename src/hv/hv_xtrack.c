@@ -113,7 +113,10 @@
 #define XT_PAGE  0x1000UL
 #define XT_WORDS (XT_PAGE / 4)
 
-/* The lines that cache maintenance by address goes by, as memory.c has them */
+/*
+ * The lines that cache maintenance by address goes by, as memory.c has them. hv_init() keeps
+ * out the cores whose data caches have smaller lines (hv_xtrack_line()).
+ */
 #define XT_LINE HV_XTRACK_LINE
 
 /*
@@ -155,11 +158,9 @@
  * Pages with replaced instructions that there can be at one time: a record and a shadow page
  * for each, so both run out together. A power of two
  */
-#ifndef XT_MAX_PAGES
 #define XT_MAX_PAGES 8192
 static_assert(XT_MAX_PAGES * XT_PAGE == SELFBOOT_SHADOW_PAGES,
               "selfboot_m1n1_heap() keeps other than what the shadow pages take");
-#endif
 
 /* By IPA of the page; page == 0 is a free entry */
 static struct xt_rec {
@@ -177,31 +178,11 @@ static u8 *xt_pool;
 static u32 xt_free[XT_MAX_PAGES];
 static u32 xt_nr_free;
 
-/* The instructions that were taken apart here, by where the guest has them */
-#define XT_MAX_PCS 1024
-
-#define XT_PC_READ      BIT(0) // it read
-#define XT_PC_WRITE     BIT(1) // it wrote
-#define XT_PC_SAME      BIT(2) // ...the page that it is in
-#define XT_PC_EL0       BIT(3)
-#define XT_PC_UNKNOWN   BIT(4) // hv_xinsn.c does not take it
-#define XT_PC_TWO_PAGES BIT(5)
-
-/* count == 0 is a free entry */
-static struct xt_pc {
-    u64 pc;
-    u64 count;
-    u32 insn;
-    u32 flags;
-} xt_pcs[XT_MAX_PCS];
-
 static struct {
     u64 scans;        // instruction aborts that scanned a page
     u64 scans_el0;    // ...of which came from EL0
     u64 hits;         // ...and of which found something to replace
     u64 done;         // instruction aborts on a page that was executable already, or in between
-    u64 ticks;        // time spent scanning, in timer ticks
-    u64 longest;      //
     u64 shadows_max;  // most shadow pages in use at one time
     u64 to_data;      // pages of code that became data again
     u64 to_data_read; // ...for an instruction elsewhere that is not taken apart here
@@ -214,8 +195,6 @@ static struct {
     u64 writes_insn;  // stores into the instruction's own page, likewise
     u64 atomics;      // ...of which were atomic operations
     u64 rerecorded;   // stores that changed which words of a page are accesses
-    u64 insn_ticks;   // time spent on what was taken apart
-    u64 pcs_lost;     // instructions that xt_pcs had no room for
     u64 stops;
 } xt_stats;
 
@@ -251,15 +230,11 @@ void hv_xtrack_init(void)
     xt_nr_free = 0;
     if (xt_pool)
         xt_free_all();
-    for (u32 i = 0; i < XT_MAX_PCS; i++)
-        xt_pcs[i].count = 0;
 
     xt_stats.scans = 0;
     xt_stats.scans_el0 = 0;
     xt_stats.hits = 0;
     xt_stats.done = 0;
-    xt_stats.ticks = 0;
-    xt_stats.longest = 0;
     xt_stats.shadows_max = 0;
     xt_stats.to_data = 0;
     xt_stats.to_data_read = 0;
@@ -272,8 +247,6 @@ void hv_xtrack_init(void)
     xt_stats.writes_insn = 0;
     xt_stats.atomics = 0;
     xt_stats.rerecorded = 0;
-    xt_stats.insn_ticks = 0;
-    xt_stats.pcs_lost = 0;
     xt_stats.stops = 0;
 
     for (int i = 0; i < MAX_CPUS; i++)
@@ -294,34 +267,15 @@ u64 hv_xtrack_line(void)
 /*
  * Execution tracking is about to start (hv_pt_xtrack()): all the shadow pages there can be,
  * now, before there is a guest to stop for want of one. They are kept for as long as m1n1
- * runs. Returns -1 if there is no room for them; memalign() of m1n1 stops m1n1 itself when
- * the heap runs out, so on m1n1 that is where it ends.
- *
- * Also -1 if the data caches have lines smaller than XT_LINE, see hv_xtrack_line().
+ * runs. memalign() of m1n1 stops m1n1 itself when the heap runs out.
  */
-int hv_xtrack_start(void)
+void hv_xtrack_start(void)
 {
-    u64 line = hv_xtrack_line();
-
-    if (line < XT_LINE) {
-        printf("HV: execution tracking: the smallest data cache line is %ld bytes, and cache "
-               "maintenance here goes by %ld\n",
-               line, XT_LINE);
-        return -1;
-    }
-
     if (!xt_pool) {
         xt_pool = memalign(XT_PAGE, XT_MAX_PAGES * XT_PAGE);
-        if (!xt_pool) {
-            printf("HV: execution tracking: no room for %d shadow pages\n", XT_MAX_PAGES);
-            return -1;
-        }
         xt_free_all();
     }
-    printf("HV: execution tracking: %d shadow pages at %p; the smallest data cache line is %ld "
-           "bytes\n",
-           XT_MAX_PAGES, xt_pool, line);
-    return 0;
+    printf("HV: execution tracking: %d shadow pages at %p\n", XT_MAX_PAGES, xt_pool);
 }
 
 /* ---- the records of the pages with a shadow page ---- */
@@ -696,7 +650,7 @@ bool hv_xtrack_iabort(struct exc_info *ctx)
          * Any of these takes a page that has changed state since this core last came here for
          * it: only if none has is it a repeat. A core that keeps losing the race to scan a page,
          * which another keeps making data again, does get on all the same. A core that faults
-         * on and on while nothing changes is stuck (SiliconNT docs/findings/0100, conclusion 6).
+         * on and on while nothing changes is stuck (SiliconNT docs/findings/0100).
          */
         u64 switches = hv_pt_switch_count();
 
@@ -716,8 +670,6 @@ bool hv_xtrack_iabort(struct exc_info *ctx)
         return true;
     }
 
-    u64 t0 = mrs(CNTPCT_EL0);
-
     state = xt_to_code(page, pa);
     if (state < 0) {
         printf("HV: execution tracking stops the guest: it executes 0x%lx (IPA 0x%lx), a page "
@@ -727,15 +679,11 @@ bool hv_xtrack_iabort(struct exc_info *ctx)
         return false;
     }
 
-    u64 t = mrs(CNTPCT_EL0) - t0;
     xt_stats.scans++;
     if (state == HV_XPAGE_XONLY)
         xt_stats.hits++;
     if (FIELD_GET(SPSR_M, hv_get_spsr()) >> 2 == 0)
         xt_stats.scans_el0++;
-    xt_stats.ticks += t;
-    if (t > xt_stats.longest)
-        xt_stats.longest = t;
 
     last->page = page;
     last->switches = hv_pt_switch_count();
@@ -745,7 +693,7 @@ bool hv_xtrack_iabort(struct exc_info *ctx)
 
 /* ---- data aborts ---- */
 
-static int xt_stop(struct exc_info *ctx, u64 ipa, u32 insn, const char *why)
+static enum hv_xtrack_result xt_stop(struct exc_info *ctx, u64 ipa, u32 insn, const char *why)
 {
     printf("HV: execution tracking stops the guest: %s. The instruction 0x%08x at 0x%lx, the "
            "address 0x%lx (IPA 0x%lx), ESR 0x%lx\n",
@@ -803,8 +751,8 @@ union xt_simd {
  * HV_XTRACK_SKIP; HV_XTRACK_RETRY when it writes to a page whose shadow page was out of date,
  * which is data now; or HV_XTRACK_STOP. Nothing else is changed for the last two.
  */
-static int xt_carry(struct exc_info *ctx, const struct hv_xinsn *d, u32 insn, u64 ipa, u64 pc_page,
-                    u32 *flags)
+static enum hv_xtrack_result xt_carry(struct exc_info *ctx, const struct hv_xinsn *d, u32 insn,
+                                      u64 ipa, u64 pc_page)
 {
     u64 *sp = xt_sp(ctx);
     u64 va = hv_xinsn_addr(d, ctx->regs, *sp, ctx->elr);
@@ -857,8 +805,6 @@ static int xt_carry(struct exc_info *ctx, const struct hv_xinsn *d, u32 insn, u6
         part[parts].len = min(len - done, XT_PAGE - part[parts].off);
         done += part[parts].len;
     }
-    if (parts == 2)
-        *flags |= XT_PC_TWO_PAGES;
 
     /*
      * The shadow pages of what it accesses: one out of date makes its page data. A store then
@@ -1037,32 +983,13 @@ static int xt_carry(struct exc_info *ctx, const struct hv_xinsn *d, u32 insn, u6
     return HV_XTRACK_SKIP;
 }
 
-static void xt_count_pc(u64 pc, u32 insn, u32 flags)
-{
-    u32 i = xt_hash(pc >> 2) & (XT_MAX_PCS - 1);
-
-    for (u32 n = 0; n < XT_MAX_PCS; n++, i = (i + 1) & (XT_MAX_PCS - 1)) {
-        if (xt_pcs[i].count && xt_pcs[i].pc != pc)
-            continue;
-        xt_pcs[i].pc = pc;
-        xt_pcs[i].insn = insn;
-        if (!xt_pcs[i].count)
-            xt_pcs[i].flags = 0;
-        xt_pcs[i].flags |= flags;
-        xt_pcs[i].count++;
-        return;
-    }
-    xt_stats.pcs_lost++;
-}
-
 /*
  * An access to a page of code that ESR_EL2 does not describe, or not well enough. orig is the
  * guest's page; same: the instruction is in the page, whose state is given.
  */
-static int xt_from_insn(struct exc_info *ctx, u64 ipa, u64 orig, int state, bool same,
-                        bool is_write)
+static enum hv_xtrack_result xt_from_insn(struct exc_info *ctx, u64 ipa, u64 orig, int state,
+                                          bool same, bool is_write)
 {
-    u64 t0 = mrs(CNTPCT_EL0);
     u64 page = ipa & ~(XT_PAGE - 1);
     u64 insn_pa = hv_translate_insn(ctx->elr);
 
@@ -1070,10 +997,7 @@ static int xt_from_insn(struct exc_info *ctx, u64 ipa, u64 orig, int state, bool
         return xt_stop(ctx, ipa, 0, "the instruction cannot be read");
 
     u32 insn = *(u32 *)insn_pa;
-    u32 flags = (same ? XT_PC_SAME : 0) | (is_write ? XT_PC_WRITE : XT_PC_READ) |
-                (FIELD_GET(SPSR_M, hv_get_spsr()) >> 2 == 0 ? XT_PC_EL0 : 0);
     struct hv_xinsn d;
-    int ret;
 
     if ((insn & ~31U) == DC_IVAC) {
         /* A device may write into the guest's page: the core is to execute what it writes */
@@ -1081,9 +1005,8 @@ static int xt_from_insn(struct exc_info *ctx, u64 ipa, u64 orig, int state, bool
             return xt_stop(ctx, ipa, insn, "a page of code could not be made data");
         dc_civac_range((void *)(orig + (ipa & (XT_PAGE - 1))), 1);
         xt_stats.ivac++;
-        ret = HV_XTRACK_SKIP;
+        return HV_XTRACK_SKIP;
     } else if (!hv_xinsn_decode(insn, &d)) {
-        flags |= XT_PC_UNKNOWN;
         if (same)
             return xt_stop(ctx, ipa, insn,
                            "an instruction that EL2 does not know how to carry out reads or "
@@ -1092,26 +1015,19 @@ static int xt_from_insn(struct exc_info *ctx, u64 ipa, u64 orig, int state, bool
             return xt_stop(ctx, ipa, insn, "a page of code could not be made data");
         if (!is_write)
             xt_stats.to_data_read++;
-        ret = HV_XTRACK_RETRY;
+        return HV_XTRACK_RETRY;
     } else if (d.kind == XI_LOAD) {
         /* A load that faults on a page that may be read, or as a store: not this instruction */
         if (state != HV_XPAGE_XONLY || is_write)
             return HV_XTRACK_NONE;
-        ret = xt_carry(ctx, &d, insn, ipa, same ? page : 0, &flags);
+        return xt_carry(ctx, &d, insn, ipa, same ? page : 0);
     } else if (!same) {
         /* An atomic operation from elsewhere, on a page that is not to be read */
-        flags |= XT_PC_WRITE;
         if (xt_to_data(page, orig) < 0)
             return xt_stop(ctx, ipa, insn, "a page of code could not be made data");
-        ret = HV_XTRACK_RETRY;
-    } else {
-        flags |= XT_PC_WRITE;
-        ret = xt_carry(ctx, &d, insn, ipa, page, &flags);
+        return HV_XTRACK_RETRY;
     }
-
-    xt_count_pc(ctx->elr, insn, flags);
-    xt_stats.insn_ticks += mrs(CNTPCT_EL0) - t0;
-    return ret;
+    return xt_carry(ctx, &d, insn, ipa, page);
 }
 
 /*
@@ -1123,7 +1039,7 @@ static int xt_from_insn(struct exc_info *ctx, u64 ipa, u64 orig, int state, bool
  *   HV_XTRACK_STOP   the guest cannot go on; a line has been printed that says why
  *   HV_XTRACK_NONE   nothing here explains the abort
  */
-int hv_xtrack_dabort(struct exc_info *ctx, u64 ipa, bool is_write)
+enum hv_xtrack_result hv_xtrack_dabort(struct exc_info *ctx, u64 ipa, bool is_write)
 {
     u64 pa;
 
@@ -1240,15 +1156,10 @@ void hv_xtrack_report(void)
     if (!hv_pt_xtrack_on())
         return;
 
-    u64 freq = mrs(CNTFRQ_EL0);
-    u64 us = freq ? xt_stats.ticks * 1000000 / freq : 0;
-    u64 longest = freq ? xt_stats.longest * 1000000 / freq : 0;
-    u64 insn_us = freq ? xt_stats.insn_ticks * 1000000 / freq : 0;
-
     printf("HV: execution tracking: %ld pages scanned before they ran (%ld of them for EL0, %ld "
-           "had instructions to replace), %ld us in all, longest %ld us; %ld faults on pages "
-           "already done or on their way; %ld times a page began to change state\n",
-           xt_stats.scans, xt_stats.scans_el0, xt_stats.hits, us, longest, xt_stats.done,
+           "had instructions to replace); %ld faults on pages already done or on their way; %ld "
+           "times a page began to change state\n",
+           xt_stats.scans, xt_stats.scans_el0, xt_stats.hits, xt_stats.done,
            hv_pt_switch_count());
     printf("HV: execution tracking: %d shadow pages in use now, %ld at most, room for %d; %ld "
            "times a page of code became data again (%ld of them for DC IVAC, %ld for a read that "
@@ -1258,16 +1169,7 @@ void hv_xtrack_report(void)
     printf("HV: execution tracking: reads of pages with replaced instructions carried out in "
            "EL2: %ld from what ESR_EL2 says (%ld from EL0), %ld from the instruction; stores "
            "into the page that the instruction is in: %ld and %ld (%ld atomic); %ld stores "
-           "changed which words are accesses\n",
+           "changed which words are accesses; %ld times the guest was stopped\n",
            xt_stats.reads_syn, xt_stats.reads_el0, xt_stats.reads_insn, xt_stats.writes_syn,
-           xt_stats.writes_insn, xt_stats.atomics, xt_stats.rerecorded);
-    printf("HV: execution tracking: %ld us in all for what was done from the instruction; %ld "
-           "times the guest was stopped; no room to list %ld instructions\n",
-           insn_us, xt_stats.stops, xt_stats.pcs_lost);
-
-    /* For the host to take apart: one line for each instruction that was taken apart here */
-    for (u32 i = 0; i < XT_MAX_PCS; i++)
-        if (xt_pcs[i].count)
-            printf("HV: xt pc 0x%lx 0x%08x %ld %d\n", xt_pcs[i].pc, xt_pcs[i].insn, xt_pcs[i].count,
-                   xt_pcs[i].flags);
+           xt_stats.writes_insn, xt_stats.atomics, xt_stats.rerecorded, xt_stats.stops);
 }

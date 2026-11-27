@@ -493,54 +493,19 @@ bool rtkit_start_ep(rtkit_dev_t *rtk, u8 ep)
     return true;
 }
 
-/*
- * A message for the management endpoint, before the timeout. What comes for other endpoints
- * meanwhile is dropped, and counted: a coprocessor that was running before rtkit_boot(), as
- * iBoot leaves the SMC, may still be sending it (SiliconNT docs/findings/0067, 0069).
- */
-static bool rtkit_recv_mgmt(rtkit_dev_t *rtk, struct asc_message *msg, u64 timeout, u32 *dropped)
-{
-    while (!timeout_expired(timeout)) {
-        if (!asc_recv(rtk->asc, msg))
-            continue;
-        if (msg->msg1 == RTKIT_EP_MGMT)
-            return true;
-        (*dropped)++;
-    }
-    return false;
-}
-
-/*
- * A power state the coprocessor says it is in, taken whenever it comes, as Linux takes it
- * (drivers/soc/apple/rtkit.c, apple_rtkit_management_rx_iop_pwr_ack()): one that was running
- * may say so before its HELLO. False if the message is not one.
- */
-static bool rtkit_power_ack(rtkit_dev_t *rtk, const struct asc_message *msg)
-{
-    switch (FIELD_GET(MGMT_TYPE, msg->msg0)) {
-        case MGMT_MSG_IOP_PWR_STATE_ACK:
-            rtk->iop_power = FIELD_GET(MGMT_PWR_STATE, msg->msg0);
-            return true;
-        case MGMT_MSG_AP_PWR_STATE_ACK:
-            rtk->ap_power = FIELD_GET(MGMT_PWR_STATE, msg->msg0);
-            return true;
-    }
-    return false;
-}
-
-static bool rtkit_boot_steps(rtkit_dev_t *rtk, u32 *dropped)
+bool rtkit_boot(rtkit_dev_t *rtk)
 {
     struct asc_message msg;
     u64 timeout;
-    u32 msgtype;
 
     /*
      * What a coprocessor that was running already has left in the mailbox is no answer to what
-     * is sent here. A mailbox that never says it is empty is given up on after a second.
+     * is sent here: iBoot leaves the SMC running (SiliconNT docs/findings/0067). A mailbox that
+     * never says it is empty is given up on after a second.
      */
     timeout = timeout_calculate(USEC_PER_SEC);
     while (asc_recv(rtk->asc, &msg) && !timeout_expired(timeout))
-        (*dropped)++;
+        ;
 
     /* boot the IOP if it isn't already */
     asc_cpu_start(rtk->asc);
@@ -553,17 +518,23 @@ static bool rtkit_boot_steps(rtkit_dev_t *rtk, u32 *dropped)
         return false;
     }
 
-    /* Within a second, as Linux waits for each step (drivers/soc/apple/rtkit.c) */
-    timeout = timeout_calculate(USEC_PER_SEC);
-    do {
-        if (!rtkit_recv_mgmt(rtk, &msg, timeout, dropped)) {
-            rtkit_printf("did not receive HELLO\n");
-            return false;
-        }
-        msgtype = FIELD_GET(MGMT_TYPE, msg.msg0);
-        if (msgtype != MGMT_MSG_HELLO && !rtkit_power_ack(rtk, &msg))
-            (*dropped)++;
-    } while (msgtype != MGMT_MSG_HELLO);
+    if (!asc_recv_timeout(rtk->asc, &msg, USEC_PER_SEC)) {
+        rtkit_printf("did not receive HELLO\n");
+        return false;
+    }
+
+    if (msg.msg1 != RTKIT_EP_MGMT) {
+        rtkit_printf("expected HELLO but got message for EP 0x%x", msg.msg1);
+        return false;
+    }
+
+    u32 msgtype;
+    msgtype = FIELD_GET(MGMT_TYPE, msg.msg0);
+    if (msgtype != MGMT_MSG_HELLO) {
+        rtkit_printf("expected HELLO but got message with type 0x%02x", msgtype);
+
+        return false;
+    }
 
     u32 min_ver, max_ver, want_ver;
     min_ver = FIELD_GET(MGMT_MSG_HELLO_MINVER, msg.msg0);
@@ -593,16 +564,20 @@ static bool rtkit_boot_steps(rtkit_dev_t *rtk, u32 *dropped)
     bool has_syslog = false;
     bool has_oslog = false;
     bool got_epmap = false;
-    timeout = timeout_calculate(USEC_PER_SEC);
     while (!got_epmap) {
-        if (!rtkit_recv_mgmt(rtk, &msg, timeout, dropped)) {
+        if (!asc_recv_timeout(rtk->asc, &msg, USEC_PER_SEC)) {
             rtkit_printf("couldn't receive message while waiting for endpoint map\n");
             return false;
         }
 
+        if (msg.msg1 != RTKIT_EP_MGMT) {
+            rtkit_printf("expected management message while waiting for endpoint map but got "
+                         "message for endpoint 0x%x\n",
+                         msg.msg1);
+            return false;
+        }
+
         msgtype = FIELD_GET(MGMT_TYPE, msg.msg0);
-        if (rtkit_power_ack(rtk, &msg))
-            continue;
         if (msgtype != MGMT_MSG_EPMAP) {
             rtkit_printf("expected endpoint map message but got 0x%x instead\n", msgtype);
             return false;
@@ -669,7 +644,7 @@ static bool rtkit_boot_steps(rtkit_dev_t *rtk, u32 *dropped)
     if (has_oslog && !rtkit_start_ep(rtk, RTKIT_EP_OSLOG))
         return false;
 
-    /* Whatever comes meanwhile, the time is looked at every round */
+    /* Within a second, as Linux waits for each step (drivers/soc/apple/rtkit.c) */
     timeout = timeout_calculate(USEC_PER_SEC);
     while (rtk->iop_power != RTKIT_POWER_ON) {
         struct rtkit_message rtk_msg;
@@ -681,7 +656,8 @@ static bool rtkit_boot_steps(rtkit_dev_t *rtk, u32 *dropped)
         }
         ret = rtkit_recv(rtk, &rtk_msg);
         if (ret == 1)
-            (*dropped)++;
+            rtkit_printf("unexpected message to non-system endpoint 0x%02x during boot: %lx\n",
+                         rtk_msg.ep, rtk_msg.msg);
         else if (ret < 0)
             return false;
     }
@@ -696,22 +672,6 @@ static bool rtkit_boot_steps(rtkit_dev_t *rtk, u32 *dropped)
     }
 
     return true;
-}
-
-/*
- * What was dropped while booting is said in one line: printed one by one, a coprocessor that
- * keeps sending would push everything else out of the console's buffer (src/iodev.c), which
- * is what is shown when a guest is stopped without a host (src/hv/hv_stop.c)
- */
-bool rtkit_boot(rtkit_dev_t *rtk)
-{
-    u32 dropped = 0;
-    bool ok = rtkit_boot_steps(rtk, &dropped);
-
-    if (dropped)
-        rtkit_printf("dropped %u messages that were left from before or not for booting\n",
-                     dropped);
-    return ok;
 }
 
 static bool rtkit_switch_power_state(rtkit_dev_t *rtk, enum rtkit_power_state target)

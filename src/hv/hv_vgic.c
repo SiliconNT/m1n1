@@ -185,7 +185,8 @@ static int vgic_nr_frames; // Redistributors: one per core index up to the last 
 
 /* The AIC lines that are SPIs, from hv_aicmap(); none if there was no table */
 static struct hv_aicmap vgic_aicmap;
-static bool vgic_aicmap_ok;
+/* Whether vgic_init_global() has the table and the two ranges: hv_vgic_ready() */
+static bool vgic_ready;
 
 /* AIC's global configuration as it was before hv_vgic_start() enabled AIC, if it has one */
 static bool vgic_aic_config_saved;
@@ -375,26 +376,27 @@ static void vgic_init_global(void)
      * cleared, before the guest can enable anything. The virtual UART sets the trigger of its
      * line from then on (hv_map_vuart() comes after hv_init(), in both loaders).
      */
-    vgic_aicmap_ok = hv_aicmap(&vgic_aicmap) >= 0;
-    if (!vgic_aicmap_ok)
+    vgic_ready = hv_aicmap(&vgic_aicmap) >= 0;
+    if (!vgic_ready)
         vgic_aicmap.count = 0;
     for (u32 k = 0; k < HV_AICMAP_MAX; k++)
         vgic_lines[k] = VGIC_LINE_MASKED;
-    if (aic)
-        aic_mask_all();
+    aic_mask_all();
 
     if (hv_map_hook(HV_VGIC_DIST_BASE, vgic_dist_hook, HV_VGIC_DIST_SIZE) < 0 ||
         hv_map_hook(HV_VGIC_REDIST_BASE, vgic_redist_hook, vgic_nr_frames * HV_VGIC_REDIST_SIZE) <
-            0)
+            0) {
         printf("HV: vGIC: mapping the Distributor and the Redistributors failed\n");
+        vgic_ready = false;
+    }
 
     printf("HV: vGIC: Distributor at 0x%lx, %d Redistributors from 0x%lx\n", HV_VGIC_DIST_BASE,
            vgic_nr_frames, HV_VGIC_REDIST_BASE);
 }
 
-bool hv_vgic_has_aicmap(void)
+bool hv_vgic_ready(void)
 {
-    return vgic_aicmap_ok;
+    return vgic_ready;
 }
 
 /*
@@ -405,8 +407,6 @@ bool hv_vgic_has_aicmap(void)
  */
 void hv_vgic_start(void)
 {
-    if (!aic)
-        return;
     aic_mask_all(); // before it is enabled
     vgic_aic_config_saved = aic_read_config(&vgic_aic_config);
     if (vgic_aic_config_saved)
@@ -416,8 +416,6 @@ void hv_vgic_start(void)
 /* ...and AIC as it was before, for m1n1 once every core has left the guest */
 void hv_vgic_stop(void)
 {
-    if (!aic)
-        return;
     aic_mask_all(); // as it was before
     for (u32 k = 0; k < HV_AICMAP_MAX; k++)
         vgic_lines[k] = VGIC_LINE_MASKED;
@@ -531,8 +529,7 @@ static void vgic_put_back(u32 intid)
  * has not acknowledged yet, makes room: what the list registers hold are the pending interrupts
  * of the highest priority. The one taken out is pending again (vgic_put_back()). Otherwise
  * interrupts below the guest's priority mask could keep out one that it does take: an SGI, say,
- * that it waits for with its priority raised (SiliconNT docs/findings/0098, conclusion 18;
- * docs/findings/0100, conclusion 7).
+ * that it waits for with its priority raised (SiliconNT docs/findings/0098 and 0100).
  *
  * edge is for interrupts that are events rather than levels, such as SGIs: one that arrives
  * while the guest is still handling the previous one must be taken again after that has
@@ -1026,7 +1023,7 @@ static enum vgic_event vgic_line_event(u32 event)
     vgic_lines[k] = VGIC_LINE_IN_FLIGHT;
     bool elsewhere = vgic_pend_spi(HV_AICMAP_FIRST_SPI + k, true);
 
-    /* How often a device interrupt costs an IPI as well (SiliconNT docs/findings/0100, 11) */
+    /* How often a device interrupt costs an IPI as well (SiliconNT docs/findings/0100) */
     if (elsewhere)
         VGIC_PERCPU(handed_on)++;
     return VGIC_EVENT_FORWARDED;
@@ -1480,33 +1477,31 @@ bool hv_vgic_handle_irq(void)
 {
     bool handled = false;
 
-    if (aic) {
-        /* Reading the event register acknowledges the line and masks it in AIC */
-        u32 event = aic_ack();
+    /* Reading the event register acknowledges the line and masks it in AIC */
+    u32 event = aic_ack();
 
-        if (FIELD_GET(AIC_EVENT_TYPE, event)) {
-            handled = true;
-            switch (vgic_line_event(event)) {
-                case VGIC_EVENT_FORWARDED:
-                    VGIC_PERCPU(forwarded)++;
-                    VGIC_PERCPU(spurious_run) = 0;
-                    break;
-                case VGIC_EVENT_LATE:
-                    VGIC_PERCPU(late)++;
-                    break;
-                case VGIC_EVENT_STRAY:
-                    /*
-                     * It stays masked, so it does not come again. If such events keep coming
-                     * anyway, the masking did not work: stop.
-                     */
-                    if (vgic_should_log(++VGIC_PERCPU(unmapped)))
-                        printf("HV: vGIC: CPU %d: AIC event 0x%x is not forwarded, left masked "
-                               "(#%ld)\n",
-                               smp_id(), event, VGIC_PERCPU(unmapped));
-                    if (VGIC_PERCPU(unmapped) >= VGIC_UNMAPPED_LIMIT)
-                        return false;
-                    break;
-            }
+    if (FIELD_GET(AIC_EVENT_TYPE, event)) {
+        handled = true;
+        switch (vgic_line_event(event)) {
+            case VGIC_EVENT_FORWARDED:
+                VGIC_PERCPU(forwarded)++;
+                VGIC_PERCPU(spurious_run) = 0;
+                break;
+            case VGIC_EVENT_LATE:
+                VGIC_PERCPU(late)++;
+                break;
+            case VGIC_EVENT_STRAY:
+                /*
+                 * It stays masked, so it does not come again. If such events keep coming
+                 * anyway, the masking did not work: stop.
+                 */
+                if (vgic_should_log(++VGIC_PERCPU(unmapped)))
+                    printf("HV: vGIC: CPU %d: AIC event 0x%x is not forwarded, left masked "
+                           "(#%ld)\n",
+                           smp_id(), event, VGIC_PERCPU(unmapped));
+                if (VGIC_PERCPU(unmapped) >= VGIC_UNMAPPED_LIMIT)
+                    return false;
+                break;
         }
     }
 

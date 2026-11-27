@@ -3,7 +3,7 @@
 /*
  * See selfboot.h. Each step here says where it has its counterpart in
  * siliconnt/firmware/run_firmware.py or proxyclient/m1n1/hv/__init__.py (HV), and where it
- * differs from it. Only what the M4 (T8132) needs is here.
+ * differs from it.
  *
  * Everything that can fail for a reason outside m1n1 (the SSD, the two files, the layout)
  * comes before the hypervisor is initialized, and m1n1 keeps the screen and its consoles
@@ -27,33 +27,29 @@
 #include "nvme.h"
 #include "string.h"
 #include "types.h"
+#include "uartproxy.h"
 #include "utils.h"
 #include "xnuboot.h"
 
 #define ARM_IO "/arm-io"
+#define AIC    "/arm-io/aic"
 #define UART   "/arm-io/uart0"
 
-/*
- * What HV.init() puts into HACR_EL2, by the names of class HACR of
- * proxyclient/m1n1/sysreg.py: TRAP_CTRR, TRAP_IPI, TRAP_SERROR_INFO, TRAP_EHID, TRAP_HID,
- * TRAP_ACC, TRAP_PM
- */
-#define HACR_TRAPS (BIT(14) | BIT(16) | BIT(48) | BIT(49) | BIT(50) | BIT(52) | BIT(57))
-/* class ACTLR of the same file */
+/* class ACTLR of proxyclient/m1n1/sysreg.py */
 #define ACTLR_EnMDSB BIT(12)
 
-/* No host: not a port that usb_iodev_vuart_setup() of src/usb.c takes */
-#define NO_HOST IODEV_NUM
+/* The keys HV.init() gives the guest */
+#define GUEST_APVMKEYLO 0x4E7672476F6E6147UL
+#define GUEST_APVMKEYHI 0x697665596F755570UL
 
 /* The pages of stage 2 in this tree (src/hv/hv_vm.c) */
 #define STAGE2_PAGE 0x1000UL
 
-/* What follows hv_init() in HV.init(), as far as the M4 has it */
+/* What follows hv_init() in HV.init() */
 static void selfboot_regs(void)
 {
-    hv_write_hcr((mrs(HCR_EL2) & ~(HCR_TIDCP | HCR_TVM)) | HCR_TACR | HCR_FMO | HCR_IMO |
-                 HCR_TTLBOS);
-    hv_write_hacr(HACR_TRAPS);
+    hv_write_hcr((mrs(HCR_EL2) & ~(HCR_TIDCP | HCR_TVM)) | HCR_FMO | HCR_IMO);
+    hv_write_hacr(0);
 
     /*
      * The guest's accesses to the debug registers come to EL2, where hv_dbg.c and hv_exc.c
@@ -68,12 +64,19 @@ static void selfboot_regs(void)
      */
     msr(SYS_MDSCR_EL1, 0);
 
-    /*
-     * The host does this on every machine; the guest's own accesses go through hv_exc.c.
-     * The AMX and key registers HV.init() also sets are not touched: the M4 does not have
-     * Apple's registers unlocked (features_m4, src/chickens.c).
-     */
-    msr(SYS_ACTLR_EL12, mrs(SYS_ACTLR_EL12) | ACTLR_EnMDSB);
+    /* AMX at EL1, and the guest's keys, where Apple's registers are unlocked */
+    if (cpu_features->apple_sysregs_unlocked) {
+        reg_set(SYS_IMP_APL_AMX_CTL_EL1, AMX_CTL_EN_EL1);
+        msr(SYS_IMP_APL_APVMKEYLO_EL2, GUEST_APVMKEYLO);
+        msr(SYS_IMP_APL_APVMKEYHI_EL2, GUEST_APVMKEYHI);
+        msr(SYS_IMP_APL_APSTS_EL12, 1);
+    }
+
+    /* Which ACTLR_EL12 the core has, as hv_exc.c picks it for the guest's own accesses */
+    if (cpu_features->actlr_el2)
+        reg_set(SYS_ACTLR_EL12, ACTLR_EnMDSB);
+    else
+        reg_set(SYS_IMP_APL_ACTLR_EL12, ACTLR_EnMDSB);
     sysop("isb");
 }
 
@@ -93,7 +96,7 @@ static int map_hw(const char *what, u64 base, u64 size)
  * (power states of the port it talks over, the start of the other cores, their reset
  * vectors) are the devices they are here: there is no host to answer for them.
  */
-static int selfboot_map(const struct selfboot_layout *l, iodev_id_t host)
+static int selfboot_map(const struct selfboot_layout *l, enum hv_host host)
 {
     u64 ram_base = l->phys_base & ~0xffffffffUL;
     struct hv_io_ranges ranges;
@@ -107,6 +110,20 @@ static int selfboot_map(const struct selfboot_layout *l, iodev_id_t host)
     while (hv_io_ranges_next(&ranges, &base, &size))
         if (map_hw("a range of " ARM_IO, base, size) < 0)
             return -1;
+
+    /*
+     * ...except AIC, which only the hypervisor has (SiliconNT docs/design/el2-gic.md): every
+     * range of its "reg" is taken out again
+     */
+    if (adt_path_offset_trace(adt, AIC, path) < 0) {
+        printf("selfboot: no " AIC " in the device tree\n");
+        return -1;
+    }
+    for (int i = 0; adt_get_reg(adt, path, "reg", i, &base, &size) >= 0; i++)
+        if (hv_unmap(base, ALIGN_UP(size, STAGE2_PAGE)) < 0) {
+            printf("selfboot: AIC at 0x%lx cannot be taken from the guest\n", base);
+            return -1;
+        }
 
     /*
      * Memory: what lies below iBoot's, and from the start of guest RAM to the end of all
@@ -125,9 +142,9 @@ static int selfboot_map(const struct selfboot_layout *l, iodev_id_t host)
     /*
      * Without a host the guest has no UART: the UART is taken out again from the range it
      * lies in, and the guest's device tree does not name it (selfboot_enter()). SiliconNT
-     * docs/DESIGN.md, "开发模式": the UART is for a debugger, on the host.
+     * docs/design/dev-mode.md, "不给客户机串口": the UART is for a debugger, on the host.
      */
-    if (host == NO_HOST) {
+    if (host == HV_HOST_NONE) {
         if (adt_path_offset_trace(adt, UART, path) < 0)
             return 0;
         if (adt_get_reg(adt, path, "reg", 0, &uart, &size) < 0 ||
@@ -145,7 +162,7 @@ static int selfboot_map(const struct selfboot_layout *l, iodev_id_t host)
         printf("selfboot: no " UART " with an address and an interrupt in the device tree\n");
         return -1;
     }
-    hv_map_vuart(uart, irq, host);
+    hv_map_vuart(uart, irq, uartproxy_iodev);
     return 0;
 }
 
@@ -161,25 +178,31 @@ static void print_layout(const struct selfboot_layout *l)
     printf("  firmware work area 0x%lx .. 0x%lx\n", l->uefi_base, l->mem_top);
 }
 
+/* The port a host talks to m1n1 over, which stays m1n1's while the guest runs */
+static bool host_port(enum hv_host host, int iodev)
+{
+    return host == HV_HOST_CONNECTED && iodev == (int)uartproxy_iodev;
+}
+
 /*
  * The guest has not been entered after the ports were taken. Without a host they are as they
  * were again: with P_SELFBOOT_RUN and no host, the port the command came over is the proxy's
  * once more, and a host can connect to m1n1 again. With a host nothing changes: its port was
  * never taken. Returns -1.
  */
-static int selfboot_give_back(const iodev_usage_t *usage, iodev_id_t host)
+static int selfboot_give_back(const iodev_usage_t *usage, enum hv_host host)
 {
-    if (host == NO_HOST)
+    if (host == HV_HOST_NONE)
         for (int i = 0; i < IODEV_MAX; i++)
             iodev_set_usage(i, usage[i]);
     return -1;
 }
 
 /*
- * The two files are in guest memory and the layout is complete. host: the port a host talks
- * to m1n1 over, or NO_HOST.
+ * The two files are in guest memory and the layout is complete. With a host, it talks to m1n1
+ * over uartproxy_iodev.
  */
-static int selfboot_enter(struct selfboot_layout *l, iodev_id_t host)
+static int selfboot_enter(struct selfboot_layout *l, enum hv_host host)
 {
     u64 regs[4] = {l->bootargs, 0, 0, 0};
     iodev_usage_t usage[IODEV_MAX];
@@ -214,7 +237,7 @@ static int selfboot_enter(struct selfboot_layout *l, iodev_id_t host)
     if (selfboot_adt((void *)l->adt_base, cur_boot_args.devtree_size, l) < 0)
         return -1;
     /* Without a host the guest has no UART (selfboot_map()), and the firmware no serial port */
-    if (host == NO_HOST && selfboot_adt_unname((void *)l->adt_base, UART) < 0)
+    if (host == HV_HOST_NONE && selfboot_adt_unname((void *)l->adt_base, UART) < 0)
         return -1;
     memset((void *)l->bootargs, 0, SELFBOOT_BOOTARGS_SIZE);
     selfboot_boot_args((struct boot_args *)l->bootargs, &cur_boot_args, l);
@@ -232,9 +255,9 @@ static int selfboot_enter(struct selfboot_layout *l, iodev_id_t host)
     for (int i = 0; i < IODEV_MAX; i++)
         usage[i] = iodev_get_usage(i);
     for (int i = IODEV_USB0; i < IODEV_MAX; i++)
-        if (i != (int)host)
+        if (!host_port(host, i))
             iodev_set_usage(i, 0);
-    hv_init();
+    hv_init(host);
 
     /*
      * Not in run_firmware.py, as for the GIC above: hv_start() checks, for every guest, but
@@ -252,10 +275,7 @@ static int selfboot_enter(struct selfboot_layout *l, iodev_id_t host)
      * into pages (hv_pt_xtrack() of src/hv/hv_vm.c). run_firmware.py has HV.pt_update() make
      * the mappings first too.
      */
-    if (hv_pt_xtrack() < 0) {
-        printf("selfboot: the hypervisor refused to track execution\n");
-        return selfboot_give_back(usage, host);
-    }
+    hv_pt_xtrack();
 
     /*
      * Not in run_firmware.py, as for the GIC above: hv_start() checks, for every guest, but
@@ -270,13 +290,13 @@ static int selfboot_enter(struct selfboot_layout *l, iodev_id_t host)
      */
     printf("selfboot: entering the firmware at 0x%lx, x0 = 0x%lx\n", l->image_base, l->bootargs);
     for (int i = 0; i < IODEV_USB0; i++)
-        if (i != (int)host)
+        if (!host_port(host, i))
             iodev_set_usage(i, 0);
     fb_shutdown(true);
 
     hv_start((void *)l->image_base, regs);
     /* Left by the host. Without one the guest is never left: hv_start() did not enter it */
-    if (host != NO_HOST)
+    if (host == HV_HOST_CONNECTED)
         return 0;
     printf("selfboot: the hypervisor did not enter the firmware\n");
     return selfboot_give_back(usage, host);
@@ -301,17 +321,17 @@ int selfboot_run(const char *part_uuid)
         printf("selfboot: the SSD controller did not come up\n");
         return -1;
     }
-    ret = selfboot_read_files(&l, part_uuid, selfboot_check_disk);
+    ret = selfboot_read_files(&l, part_uuid);
     nvme_shutdown();
     if (ret < 0)
         return -1;
 
-    return selfboot_enter(&l, NO_HOST);
+    return selfboot_enter(&l, HV_HOST_NONE);
 }
 
 #endif
 
-int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, int host_iodev)
+int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, enum hv_host host)
 {
     u64 lowest = (u64)heapblock_alloc(0) + selfboot_m1n1_heap(mem_size_actual);
     struct selfboot_layout l;
@@ -329,5 +349,5 @@ int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, int host_i
         selfboot_check_disk((void *)l.disk_base, disk_size) < 0)
         return -1;
 
-    return selfboot_enter(&l, host_iodev == SELFBOOT_NO_HOST ? NO_HOST : host_iodev);
+    return selfboot_enter(&l, host);
 }

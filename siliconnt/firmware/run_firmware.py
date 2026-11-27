@@ -1036,16 +1036,16 @@ load_firmware(hv, image, disk, layout)
 
 # After the memory of the guest has been filled and mapped. HV._prepare_load() has asked for
 # the memory, and HV.pt_update() maps it now, in 2 MB blocks; turning tracking on takes them
-# apart into pages, all of them, before any core runs the guest (SiliconNT docs/DESIGN.md,
-# "一页内存的三种状态"). HV.start() then only adds the registers it answers for itself. What
-# the host writes from here on (the device tree, in HV.start()) is data.
+# apart into pages, all of them, before any core runs the guest (SiliconNT
+# docs/design/el2-pmu-instructions.md, "一页内存的三种状态"). HV.start() then only adds the
+# registers it answers for itself. What the host writes from here on (the device tree, in
+# HV.start()) is data.
 if args.xtrack == "off":
     print("Execution tracking: off. A guest that reads the PMUv3 cycle counter takes an "
           "exception")
 else:
     hv.pt_update()
-    if p.hv_xtrack() != 0:
-        sys.exit("The hypervisor refused to track execution. The guest has not run.")
+    p.hv_xtrack()
     print("Execution tracking: on")
 
 # Does nothing unless M1N1_PMU_RESET=1 (proxyclient/m1n1/hw/pmu.py)

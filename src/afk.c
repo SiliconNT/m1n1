@@ -496,7 +496,7 @@ static int afk_v2_send(afk_epic_ep_t *epic, struct afk_v2_msg *msg, size_t size)
 
 /*
  * Inband: the firmware asserts on an out-of-band command with a buffer for the reply when the
- * reply has no content (SiliconNT docs/findings/0084, conclusion 7).
+ * reply has no content (SiliconNT docs/findings/0084).
  */
 static int afk_v2_command(afk_epic_ep_t *epic, int channel, u8 type, void *txbuf, size_t txsize,
                           void *rxbuf, size_t *rxsize)

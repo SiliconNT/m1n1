@@ -64,8 +64,7 @@ static struct hv_cpu_entry {
  * How deep each core goes into its EL2 stack, the one the hypervisor runs on for it: the boot
  * core's is m1n1's own, the others' are in secondary_stacks (src/smp.c). Each core marks what it
  * has not used of it the first time it enters the guest after hv_init(), and hv_stack_report()
- * finds the deepest word that is not the mark any more (SiliconNT docs/findings/0100, conclusion
- * 11).
+ * finds the deepest word that is not the mark any more (SiliconNT docs/findings/0100).
  */
 extern u8 _stack_top[], _stack_bot[];
 extern u8 secondary_stacks[MAX_CPUS][SECONDARY_STACK_SIZE];
@@ -156,7 +155,7 @@ static bool hv_cpu_state_access(struct exc_info *ctx, u64 ipa, u64 *val, bool wr
 /*
  * For macOS under SPTM only, which upstream added this for: it reads the register of each core
  * at cpu-impl-reg + 0x100 over and over. Any other guest reads it as the hardware has it, like
- * every other register of the cores (SiliconNT docs/DESIGN.md, "设计核心" 1).
+ * every other register of the cores (SiliconNT docs/design/core.md, 1).
  */
 static bool hv_cpu_state_setup_hook(void)
 {
@@ -313,8 +312,9 @@ bool hv_cpus_ready(void)
     return ready;
 }
 
-void hv_init(void)
+void hv_init(enum hv_host host)
 {
+    hv_stop_init(host);
     pcie_shutdown();
     // Make sure we wake up DCP if we put it to sleep, just quiesce it to match ADT
     if (display_is_external && display_start_dcp() >= 0)
@@ -545,9 +545,9 @@ void hv_start(void *entry, u64 regs[4])
         return;
     }
 
-    /* hv_init() has said why: no AIC, or more lines than SPIs */
-    if (!hv_vgic_has_aicmap()) {
-        printf("HV: the AIC lines have no SPIs for the guest; can't start the hypervisor\n");
+    /* hv_init() has said why: no table of AIC lines and SPIs, or the GIC could not be mapped */
+    if (!hv_vgic_ready()) {
+        printf("HV: the guest would have no GIC; can't start the hypervisor\n");
         return;
     }
 

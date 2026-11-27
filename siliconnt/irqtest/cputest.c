@@ -4,7 +4,7 @@
  * EL1 test guest that looks at every core before Windows does (SiliconNT R50):
  *
  *   - the identification registers of cpuregs.h as a guest sees them. The Windows kernel
- *     insists that some fields are the same on all cores (docs/findings/0097, conclusion 15);
+ *     insists that some fields are the same on all cores (docs/findings/0097);
  *     that is checked afterwards, from what this prints
  *   - whether a core that has just started, with its MMU off, sees what the boot core wrote
  *     before that: through a Device-nGnRnE mapping, which is how the kernel writes a mailbox

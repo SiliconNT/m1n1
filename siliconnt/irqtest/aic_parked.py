@@ -2,7 +2,7 @@
 """Which core does AIC report a raised line to while no core can take it: the boot core is in
 EL2, where the guest has been stopped (IRQs masked), and the others are in m1n1's idle loop
 (WFE, IRQs masked, MMU off). For run_sgitest.py --park, once the guest has been stopped
-(SiliconNT R50, docs/findings/0098, conclusion 19).
+(SiliconNT R50, docs/findings/0098).
 
 Looks at ISR_EL1 of every core, and reads AIC's event register, which acknowledges the line and
 masks it, only on a core whose ISR_EL1 says that it has an IRQ. The line is raised with the

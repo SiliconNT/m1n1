@@ -41,10 +41,11 @@ extern uint64_t ram_base;
  */
 #define PTE_XN     GENMASK(54, 53)
 #define PTE_XN_ALL (0b10L << 53)
-/* One of the bits a descriptor leaves to software: this page has been scanned, see hv_xtrack.c */
-#define PTE_SW_SCANNED BIT(56)
-/* ...and it is execute-only: executable, neither read nor written, and a shadow page */
-#define PTE_SW_XONLY BIT(58)
+/*
+ * Two of the bits a descriptor leaves to software: the state of the page, an enum hv_xpage
+ * (hv_xtrack.c). HV_XPAGE_UNSCANNED is 0, which every other mapping has.
+ */
+#define PTE_SW_XPAGE GENMASK(57, 56)
 
 #define PTE_VALID BIT(0)
 #define PTE_TYPE  BIT(1)
@@ -145,7 +146,7 @@ static u64 hv_pt_switches;
 /*
  * The tables come from heapblock, not from malloc: dlmalloc takes 8 KB off the heap for a
  * table of 4 KB aligned to 4 KB, and how much m1n1 keeps for itself is worked out from the
- * size of the tables (selfboot_m1n1_heap(), SiliconNT docs/findings/0099, 8 and 9). A table
+ * size of the tables (selfboot_m1n1_heap(), SiliconNT docs/findings/0099). A table
  * that is given back goes on a list of its size, and is taken from there first; the lists
  * outlive hv_pt_init(), as heapblock never takes anything back. The first level is taken
  * once for every hv_pt_init(), and not given back.
@@ -396,7 +397,7 @@ int hv_map(u64 from, u64 to, u64 size, u64 incr)
         return -1;
 
     /* While execution is tracked, memory is not executable until hv_xtrack.c has scanned it */
-    if (hw && hv_pt_xn && !(to & PTE_SW_SCANNED))
+    if (hw && hv_pt_xn && FIELD_GET(PTE_SW_XPAGE, to) == HV_XPAGE_UNSCANNED)
         to = (to & ~PTE_XN) | hv_pt_xn;
 
     if (hw && (from & MASK(VADDR_L3_OFFSET_BITS) || size & MASK(VADDR_L3_OFFSET_BITS))) {
@@ -541,7 +542,7 @@ static void hv_pt_xn_l2(u64 *l2, u64 base)
 
         u64 *l3 = (u64 *)(l2[i] & PTE_TARGET_MASK);
         for (u64 j = 0; j < ENTRIES_PER_L3_TABLE; j++)
-            if (L3_IS_HW_BLOCK(l3[j]) && !(l3[j] & PTE_SW_SCANNED))
+            if (L3_IS_HW_BLOCK(l3[j]) && FIELD_GET(PTE_SW_XPAGE, l3[j]) == HV_XPAGE_UNSCANNED)
                 l3[j] = (l3[j] & ~PTE_XN) | hv_pt_xn;
     }
 }
@@ -550,12 +551,11 @@ static void hv_pt_xn_l2(u64 *l2, u64 base)
  * Start tracking execution: from now on no hardware mapping is executable, at EL1 or at EL0,
  * until hv_pt_set_scanned() says so, and the mappings that exist already are changed to match.
  * There is no way back short of hv_pt_init(). hv_xtrack.c sets aside the memory it needs
- * first, before there is a guest to stop (-1 if it cannot).
+ * first, before there is a guest to stop.
  */
-int hv_pt_xtrack(void)
+void hv_pt_xtrack(void)
 {
-    if (hv_xtrack_start() < 0)
-        return -1;
+    hv_xtrack_start();
 
     hv_pt_xn = PTE_XN_ALL;
 
@@ -565,7 +565,6 @@ int hv_pt_xtrack(void)
 
     hv_pt_flush_tlb();
     printf("HV: memory is not executable at EL1 and EL0 until it has been scanned\n");
-    return 0;
 }
 
 bool hv_pt_xtrack_on(void)
@@ -593,9 +592,7 @@ int hv_pt_scanned(u64 ipa, u64 *pa)
         return -1;
 
     *pa = pte & PTE_TARGET_MASK;
-    if (pte & PTE_SW_XONLY)
-        return HV_XPAGE_XONLY;
-    return pte & PTE_SW_SCANNED ? HV_XPAGE_SCANNED : HV_XPAGE_UNSCANNED;
+    return FIELD_GET(PTE_SW_XPAGE, pte);
 }
 
 /*
@@ -608,9 +605,15 @@ int hv_pt_scanned(u64 ipa, u64 *pa)
  * HV_XPAGE_INVALID for a valid page, then another state for that page and no other. Returns
  * -1, with nothing changed, if it is not so or there is no memory at ipa.
  */
-int hv_pt_set_scanned(u64 ipa, int state, u64 pa)
+int hv_pt_set_scanned(u64 ipa, enum hv_xpage state, u64 pa)
 {
-    u64 attrs, was;
+    /* hv_map() puts the XN bits on a mapping that says HV_XPAGE_UNSCANNED */
+    static const u64 attrs[] = {
+        [HV_XPAGE_UNSCANNED] = PTE_ATTRIBUTES,
+        [HV_XPAGE_SCANNED] = PTE_ATTRIBUTES_RO,
+        [HV_XPAGE_XONLY] = PTE_ATTRIBUTES_NONE,
+    };
+    u64 was;
 
     ipa &= ~MASK(VADDR_L3_OFFSET_BITS);
 
@@ -628,21 +631,8 @@ int hv_pt_set_scanned(u64 ipa, int state, u64 pa)
     if (ipa != hv_pt_switching || (pa & MASK(VADDR_L3_OFFSET_BITS)))
         return -1;
 
-    /* hv_map() puts the XN bits on a mapping that does not say PTE_SW_SCANNED */
-    switch (state) {
-        case HV_XPAGE_UNSCANNED:
-            attrs = PTE_ATTRIBUTES;
-            break;
-        case HV_XPAGE_SCANNED:
-            attrs = PTE_ATTRIBUTES_RO | PTE_SW_SCANNED;
-            break;
-        case HV_XPAGE_XONLY:
-            attrs = PTE_ATTRIBUTES_NONE | PTE_SW_SCANNED | PTE_SW_XONLY;
-            break;
-        default:
-            return -1;
-    }
-    if (hv_map(ipa, pa | attrs | PTE_VALID, PAGE_SIZE, 1) < 0)
+    if (hv_map(ipa, pa | attrs[state] | FIELD_PREP(PTE_SW_XPAGE, state) | PTE_VALID, PAGE_SIZE,
+               1) < 0)
         return -1;
 
     /* An invalid entry that becomes valid needs no TLB invalidation (D8.17); the barriers do */
@@ -785,13 +775,13 @@ u64 hv_translate_insn(u64 addr)
 
 /*
  * The memory that iBoot leaves read-only for the cores other than the boot core (CTRR): none
- * of it may be the guest's (SiliconNT docs/DESIGN.md, 4). The machines that have it say so as
+ * of it may be the guest's (SiliconNT docs/design/core.md). The machines that have it say so as
  * they do for kboot.c, which keeps it from Linux: apple_sysregs_unlocked is false. Its range
  * is read here, on the boot core, and looked up in the tables: wherever memory is mapped here,
  * the guest's address is the physical one. Word by word, as a page can be taken apart into
  * words (level 4), where the first one says nothing about the rest. The upper register is
  * taken to be where the last page starts, one page more than kboot.c takes. That costs the
- * guest nothing: on the M4 that page is m1n1's (SiliconNT docs/findings/0100, 15).
+ * guest nothing: on the M4 that page is m1n1's (SiliconNT docs/findings/0100).
  *
  * Returns 0 if the guest has none of it, -1 if it has or if the range makes no sense, after
  * saying so.

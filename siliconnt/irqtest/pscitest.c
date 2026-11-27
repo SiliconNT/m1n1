@@ -80,7 +80,7 @@ u64 sync_handler(u64 esr, u64 elr)
  *
  * Before each CPU_ON the caller writes the parking page anew, as the Windows kernel writes the
  * parking page of a processor before it starts it (HalpInterruptSetProcessorStartContext,
- * docs/findings/0097, conclusion 11): through a mapping that is not cached, which with the MMU
+ * docs/findings/0097): through a mapping that is not cached, which with the MMU
  * off is every access. The CPU that comes reads all of it, first thing, before it says it came.
  */
 

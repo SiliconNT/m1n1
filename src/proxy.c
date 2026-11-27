@@ -498,7 +498,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
 
         case P_HV_INIT:
-            hv_init();
+            hv_init(HV_HOST_CONNECTED);
             break;
         case P_HV_MAP:
             hv_map(request->args[0], request->args[1], request->args[2], request->args[3]);
@@ -560,13 +560,13 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             hv_set_genter_trap(request->args[0]);
             break;
         case P_HV_XTRACK:
-            reply->retval = hv_pt_xtrack();
+            hv_pt_xtrack();
             break;
         case P_SELFBOOT_RUN:
             /* args[3]: the host is not staying, and does not wait for this reply */
             reply->retval =
                 selfboot_run_loaded(request->args[0], request->args[1], request->args[2],
-                                    request->args[3] ? SELFBOOT_NO_HOST : (int)uartproxy_iodev);
+                                    request->args[3] ? HV_HOST_NONE : HV_HOST_CONNECTED);
             break;
         case P_HV_AICMAP:
             reply->retval = hv_aicmap((struct hv_aicmap *)request->args[0]);
