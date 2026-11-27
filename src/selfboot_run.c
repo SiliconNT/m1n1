@@ -307,8 +307,8 @@ static int selfboot_enter(struct selfboot_layout *l, enum hv_host host)
 int selfboot_run(const char *part_uuid)
 {
     /* Where ProxyUtils of the host puts its own heap: here guest RAM starts there */
-    u64 phys_base = ALIGN_UP((u64)heapblock_alloc(0) + selfboot_m1n1_heap(mem_size_actual),
-                             SELFBOOT_PAGE);
+    u64 phys_base =
+        ALIGN_UP((u64)heapblock_alloc(0) + selfboot_m1n1_heap(mem_size_actual), SELFBOOT_PAGE);
     struct selfboot_layout l;
     int ret;
 

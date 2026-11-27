@@ -90,8 +90,7 @@ static int pmu_open(struct pmu *pmu)
 
             if (get_u32(dev, "is-primary", &primary) < 0 || primary != 1)
                 continue;
-            if (get_u32(dev, "reg", &addr) < 0 ||
-                get_u32(dev, "info-leg_scrpad", &scratch) < 0) {
+            if (get_u32(dev, "reg", &addr) < 0 || get_u32(dev, "info-leg_scrpad", &scratch) < 0) {
                 printf("HV: power: the primary PMU on /arm-io/%s has no address or no "
                        "scratchpad\n",
                        bus_name);

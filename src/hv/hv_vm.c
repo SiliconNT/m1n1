@@ -631,8 +631,8 @@ int hv_pt_set_scanned(u64 ipa, enum hv_xpage state, u64 pa)
     if (ipa != hv_pt_switching || (pa & MASK(VADDR_L3_OFFSET_BITS)))
         return -1;
 
-    if (hv_map(ipa, pa | attrs[state] | FIELD_PREP(PTE_SW_XPAGE, state) | PTE_VALID, PAGE_SIZE,
-               1) < 0)
+    if (hv_map(ipa, pa | attrs[state] | FIELD_PREP(PTE_SW_XPAGE, state) | PTE_VALID, PAGE_SIZE, 1) <
+        0)
         return -1;
 
     /* An invalid entry that becomes valid needs no TLB invalidation (D8.17); the barriers do */

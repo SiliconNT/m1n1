@@ -556,8 +556,7 @@ static bool vgic_inject(u32 vintid, u8 priority, bool edge)
                     vgic_write_lr(i, lr | FIELD_PREP(ICH_LR_STATE, ICH_LR_STATE_PENDING));
                 return true;
             }
-            if (state == ICH_LR_STATE_PENDING &&
-                FIELD_GET(ICH_LR_PRIORITY, lr) > lowest_priority) {
+            if (state == ICH_LR_STATE_PENDING && FIELD_GET(ICH_LR_PRIORITY, lr) > lowest_priority) {
                 lowest = i;
                 lowest_priority = FIELD_GET(ICH_LR_PRIORITY, lr);
             }
@@ -1440,9 +1439,8 @@ void hv_vgic_report(void)
                "%ld with SPIs waiting, SGIs still pending 0x%x, AIC events: %ld forwarded, %ld "
                "late, %ld stray; %ld IRQs with neither; %ld forwarded to another core\n",
                cpu, p->sgi_writes, p->injected, p->maintenance, p->retracted, p->swapped,
-               p->sgi_deferred, p->spi_deferred,
-               __atomic_load_n(&p->sgi_pending, __ATOMIC_SEQ_CST), p->forwarded, p->late,
-               p->unmapped, p->spurious, p->handed_on);
+               p->sgi_deferred, p->spi_deferred, __atomic_load_n(&p->sgi_pending, __ATOMIC_SEQ_CST),
+               p->forwarded, p->late, p->unmapped, p->spurious, p->handed_on);
     }
 
     if (vgic_aic_config_saved) {

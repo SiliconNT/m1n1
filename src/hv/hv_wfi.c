@@ -9,8 +9,9 @@
  *
  * It waits with WFE, which keeps the state of the core ("when a WFE or WFET instruction is
  * executed, memory coherency and architectural state are not lost", Arm DDI 0487 M.d D1.7.1),
- * and with IRQs, FIQs and SErrors masked. Nothing is taken or acknowledged here: the wait ends as soon as ISR_EL1 shows a physical interrupt, and the
- * core takes that interrupt the usual way once it is back in the guest.
+ * and with IRQs, FIQs and SErrors masked. Nothing is taken or acknowledged here: the wait ends as
+ * soon as ISR_EL1 shows a physical interrupt, and the core takes that interrupt the usual way once
+ * it is back in the guest.
  *
  * Every source is a level that stays up until its handler has dealt with it, so looking at
  * ISR_EL1 before each WFE cannot miss one. What the architecture does not promise is that an
@@ -95,8 +96,8 @@ void hv_wfi_ipi_sent(int cpu)
 {
     u64 none = 0;
 
-    __atomic_compare_exchange_n(&wfi_ipi_sent[cpu], &none, mrs(CNTPCT_EL0), false,
-                                __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    __atomic_compare_exchange_n(&wfi_ipi_sent[cpu], &none, mrs(CNTPCT_EL0), false, __ATOMIC_SEQ_CST,
+                                __ATOMIC_SEQ_CST);
 }
 
 /*

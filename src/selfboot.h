@@ -3,9 +3,9 @@
 #ifndef SELFBOOT_H
 #define SELFBOOT_H
 
+#include "hv.h"
 #include "types.h"
 #include "xnuboot.h"
-#include "hv.h"
 
 /*
  * Starting the SiliconNT firmware from files of the internal SSD, without a host: the part
