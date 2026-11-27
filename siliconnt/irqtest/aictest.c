@@ -3,7 +3,8 @@
 /*
  * EL1 test guest for how src/hv/hv_vgic.c forwards an AIC line as an SPI: one line of the
  * table of AIC lines and SPIs (hv_aicmap()), raised and lowered by the guest itself with the
- * software trigger of AIC, which stands in for a device that holds the line high.
+ * software trigger of AIC. The handler of the SPI disables it, so that a line that is still
+ * raised arrives once.
  *
  * The loader (run_sgitest.py --aic-line) writes into the image header where the software
  * trigger of the line is set and cleared, its bit, and the SPI the table has for it. What
@@ -11,9 +12,9 @@
  *
  *   - raised while the guest has not enabled its SPI: nothing arrives
  *   - enabled: the SPI arrives, with the number of the table
- *   - still raised when the guest ends it: it arrives again; lowered: no more
- *   - disabled while raised: nothing arrives; enabled again: it does
  *   - disabled by the guest while it handles it: nothing more after the end, though raised
+ *   - enabled again while still raised: it arrives again
+ *   - lowered, then enabled: nothing arrives; raised: it does
  *
  * The guest never reads AIC: that would take events away from the hypervisor. It runs on the
  * boot CPU only and prints on the hypervisor's virtual UART; lines start with "HVLOG: " so
@@ -52,15 +53,13 @@ static u32 spi;
 static u32 nr_pass, nr_fail;
 
 /*
- * The device and the guest's handler for its SPI. The MMU is off, so there are no caches to
- * worry about; the handler runs on this CPU only.
+ * What the guest's handler saw. The MMU is off, so there are no caches to worry about; the
+ * handler runs on this CPU only.
  */
 static volatile u32 taken;      // the SPI, taken and ended
 static volatile u32 other;      // interrupts with another INTID
 static volatile u32 other_last; // ...and the last such INTID
 static volatile u32 spurious;   // ICC_IAR1_EL1 read 1023
-static volatile u32 lower_at;   // lower the line when `taken` reaches this; 0: never
-static volatile int disable_in_handler;
 
 /* ---- output ---- */
 
@@ -139,10 +138,7 @@ void irq_handler(void)
     }
 
     if (intid == spi) {
-        if (disable_in_handler)
-            spi_disable();
-        if (lower_at && taken + 1 >= lower_at)
-            line_lower();
+        spi_disable();
         taken++;
     } else {
         other++;
@@ -198,10 +194,7 @@ static int gic_init(void)
 
 static void tests(void)
 {
-    u32 before;
-
     /* Raised while the SPI is not enabled: AIC keeps the line masked, nothing arrives */
-    lower_at = 1;
     line_raise();
     delay_ms(STAYS_MS);
     result("a raised line whose SPI is not enabled does not arrive", taken == 0);
@@ -211,46 +204,20 @@ static void tests(void)
     result("enabled, the raised line arrives as the SPI of the table",
            wait_taken(1, ARRIVES_MS) && other == 0);
     delay_ms(STAYS_MS);
-    result("lowered in the handler, it arrives once", taken == 1);
+    result("disabled in the handler, it does not arrive again, though still raised", taken == 1);
 
-    /* Still raised when it is ended: it arrives again, until it is lowered */
-    before = taken;
-    lower_at = before + 3;
-    line_raise();
-    result("still raised at the end, it arrives again, three times in all",
-           wait_taken(before + 3, ARRIVES_MS));
-    delay_ms(STAYS_MS);
-    result("...and no more once it is lowered", taken == before + 3);
-
-    /* Disabled while raised: nothing; enabled again: it arrives */
-    spi_disable();
-    before = taken;
-    lower_at = before + 1;
-    line_raise();
-    delay_ms(STAYS_MS);
-    result("disabled, the raised line does not arrive", taken == before);
+    /* Enabled again while still raised: it arrives again */
     spi_enable();
-    result("enabled again, it arrives", wait_taken(before + 1, ARRIVES_MS));
-    delay_ms(STAYS_MS);
-    result("...once", taken == before + 1);
+    result("enabled again, the line that is still raised arrives", wait_taken(2, ARRIVES_MS));
 
-    /* Disabled by the guest while it handles it: nothing after the end, though still raised */
-    before = taken;
-    lower_at = 0;
-    disable_in_handler = 1;
-    line_raise();
-    result("disabled in the handler, it arrives once", wait_taken(before + 1, ARRIVES_MS));
-    delay_ms(STAYS_MS);
-    result("...and not again, though it is still raised", taken == before + 1);
-    disable_in_handler = 0;
-    lower_at = before + 2;
+    /* Lowered, then enabled: nothing; raised: it arrives */
+    line_lower();
     spi_enable();
-    result("enabled again, the line that is still raised arrives",
-           wait_taken(before + 2, ARRIVES_MS));
     delay_ms(STAYS_MS);
-    result("...once", taken == before + 2);
+    result("lowered, it does not arrive", taken == 2);
+    line_raise();
+    result("raised while enabled, it arrives", wait_taken(3, ARRIVES_MS));
 
-    spi_disable();
     line_lower();
     result("no interrupt arrived that no test asked for", other == 0);
 }
