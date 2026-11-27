@@ -46,15 +46,21 @@ struct smc_dev {
 
 static void smc_handle_msg(smc_dev_t *smc, u64 msg)
 {
+    u8 result = FIELD_GET(SMC_RESULT_RESULT, msg);
+
+    /*
+     * A notification can come before the answer to SMC_INITIALIZE, which is the address of the
+     * shared memory: an SMC that iBoot left running may have them turned on (SiliconNT
+     * docs/findings/0067)
+     */
+    if (result == SMC_NOTIFICATION) {
+        printf("SMC: Notification: 0x%08lx\n", FIELD_GET(SMC_RESULT_VALUE, msg));
+        return;
+    }
     if (!smc->shmem)
         smc->shmem = (void *)msg;
     else {
-        u8 result = FIELD_GET(SMC_RESULT_RESULT, msg);
         u8 id = FIELD_GET(SMC_RESULT_ID, msg);
-        if (result == SMC_NOTIFICATION) {
-            printf("SMC: Notification: 0x%08lx\n", FIELD_GET(SMC_RESULT_VALUE, msg));
-            return;
-        }
         smc->outstanding[id] = false;
         smc->ret[id] = msg;
     }
