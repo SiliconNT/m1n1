@@ -15,9 +15,6 @@
 #                      the header of a firmware image: for run_firmware.py --loader m1n1
 #                      [--no-host] (R37)
 #   make build/stoptest-arg-<STOP_ARG>.bin  stoptest.bin with STOP_ARG in the file (R51)
-#   make anstest       build/anstest.bin: the disk controller core of the SiliconNT drivers
-#                      repository (ANS_CORE) in a guest that run_anstest.py loads (R38). Not
-#                      part of "all": it needs that repository
 
 ARCH ?= aarch64-linux-gnu-
 
@@ -31,7 +28,7 @@ SGI_CFLAGS := -O1 -Wall -Werror -ffreestanding -fno-builtin -nostdinc \
 	-mgeneral-regs-only -mstrict-align -mcmodel=tiny -fno-pic -fno-pie \
 	-fno-jump-tables -fno-stack-protector -fno-asynchronous-unwind-tables
 
-.PHONY: anstest all clean
+.PHONY: all clean
 .SECONDARY:
 
 all: build/irqtest.bin build/sgitest.bin build/gictest.bin build/pscitest.bin build/pmutest.bin build/xitest.bin build/aictest.bin build/cputest.bin build/aicroute.bin build/xtstress.bin build/el2probe.bin build/stoptest.bin
@@ -125,33 +122,6 @@ build/stoptest-arg-%.elf: build/stoptest-arg-%.o
 	$(LD) -Ttext=0 -e 0 --build-id=none -o $@ $<
 
 build/stoptest-arg-%.bin: build/stoptest-arg-%.elf
-	$(OBJCOPY) -O binary $< $@
-
-# anstest: the core of the drivers repository is compiled from there, as it is; nothing of it
-# is copied here. Its headers come with the compiler's own stdbool.h, stddef.h and stdint.h
-ANS_CORE ?= /mnt/c/src/siliconnt-drivers/ans/core
-ANS_CORE_SRCS := asc nvme pmgr rtkit sart
-ANS_CFLAGS := $(SGI_CFLAGS) -isystem $(shell $(CC) -print-file-name=include) -I$(ANS_CORE)
-ANS_CORE_OBJS := $(ANS_CORE_SRCS:%=build/anscore-%.o)
-
-anstest: build/anstest.bin
-
-build/anscore-%.o: $(ANS_CORE)/%.c $(wildcard $(ANS_CORE)/*.h)
-	@mkdir -p build
-	$(CC) -c $(ANS_CFLAGS) -o $@ $<
-
-# The CRC32 instructions for the GPT
-build/anstest.o: anstest.c sgitest.h gic.h $(wildcard $(ANS_CORE)/*.h)
-	@mkdir -p build
-	$(CC) -c $(ANS_CFLAGS) -march=armv8-a+crc -o $@ $<
-
-# The image runs where it was not linked: no absolute address may be stored in it
-build/anstest.elf: build/sgitest-head.o build/anstest.o $(ANS_CORE_OBJS) sgitest.ld
-	! $(ARCH)objdump -r build/anstest.o $(ANS_CORE_OBJS) | grep -E "R_AARCH64_ABS(64|32)"
-	$(LD) -T sgitest.ld --build-id=none --no-warn-rwx-segments -o $@ \
-		build/sgitest-head.o build/anstest.o $(ANS_CORE_OBJS)
-
-build/anstest.bin: build/anstest.elf
 	$(OBJCOPY) -O binary $< $@
 
 clean:
