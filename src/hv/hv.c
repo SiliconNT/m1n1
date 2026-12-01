@@ -1029,10 +1029,15 @@ void hv_maybe_exit(void)
     __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
     /*
      * As in hv_exc_entry(), an SError stays pending while this core waits for the lock: the one
-     * that has it may be printing what was counted. The core leaves the guest with it masked.
+     * that has it may be printing what was counted. Once the lock is held SErrors are back on,
+     * unless one is pending: that one is named, and stays pending.
      */
     sysop("msr daifset, 4");
     spin_lock(&bhl);
+    if (mrs(ISR_EL1) & ISR_A)
+        printf("HV: CPU %d leaves the guest with an SError pending\n", smp_id());
+    else
+        sysop("msr daifclr, 4");
     hv_leave_guest();
 }
 
