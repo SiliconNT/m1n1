@@ -703,7 +703,7 @@ def read_disk_back():
         print(f"PROBLEM: the boot disk was not read back: 0x{done:x} of 0x{layout.disk_size:x} "
               f"bytes are in {args.disk_back} ({type(e).__name__}: {e})")
     else:
-        elapsed = max(time.monotonic() - started, 0.001)
+        elapsed = time.monotonic() - started
         print(f"Boot disk read back: 0x{done:x} bytes in {elapsed:.1f} s, "
               f"{done / (1 << 20) / elapsed:.1f} MB/s")
     sys.stdout.flush()
