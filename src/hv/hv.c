@@ -26,6 +26,12 @@
 
 /* How long a core with nothing left to do may take to get back to where it waits */
 #define HV_IDLE_TIMEOUT_US 10000
+/*
+ * How long a core the guest ran on may take to get back to where it waits, once the guest is
+ * left and the boot core has waited a while already (hv_start()). One that takes longer is
+ * named and not waited for, so that what was counted still gets printed.
+ */
+#define HV_EXIT_TIMEOUT_US 1000000
 
 DECLARE_SPINLOCK(bhl);
 
@@ -123,6 +129,23 @@ static void hv_stack_report(void)
         printf("HV: CPU %d used at most %ld KiB of its %ld KiB EL2 stack\n", cpu,
                (high - (u64)p) >> 10, (high - low) >> 10);
     }
+}
+
+/*
+ * What the hypervisor has counted since hv_init(), for the log: when the host has stopped the
+ * guest (hv_exc.c), and at the end (hv_start()). Called with the hypervisor lock held and every
+ * core out of the guest.
+ */
+void hv_report(void)
+{
+    hv_vgic_report();
+    hv_wfi_report();
+    hv_exc_report();
+    hv_stack_report();
+    hv_psci_report();
+    hv_pmu_report();
+    hv_dbg_report();
+    hv_xtrack_report();
 }
 
 static u64 hv_cpu_state_regs[MAX_CPUS];
@@ -239,13 +262,13 @@ void hv_sptm_set_mode(enum hv_sptm_mode mode)
 }
 
 /*
- * Whether a core that runs m1n1 waits for something to do. One that has just left the guest may
- * not be back where it waits yet (hv_enter_secondary()); one that m1n1 uses for something else,
- * as hv_wdt.c does, will not be.
+ * Whether a core that runs m1n1 waits for something to do, or does so within timeout_us. One
+ * that has just left the guest may not be back where it waits yet (hv_enter_secondary()); one
+ * that m1n1 uses for something else, as hv_wdt.c does, will not be.
  */
-static bool hv_cpu_waits(int cpu)
+static bool hv_cpu_waits(int cpu, int timeout_us)
 {
-    for (int us = 0; us < HV_IDLE_TIMEOUT_US; us++) {
+    for (int us = 0; us < timeout_us; us++) {
         if (smp_is_idle(cpu))
             return true;
         udelay(1);
@@ -269,7 +292,7 @@ static void hv_start_cpus(void)
             continue;
 
         hv_cpu_missing[cpu] = smp_try_start(cpu);
-        if (!hv_cpu_missing[cpu] && cpu != boot_cpu_idx && !hv_cpu_waits(cpu))
+        if (!hv_cpu_missing[cpu] && cpu != boot_cpu_idx && !hv_cpu_waits(cpu, HV_IDLE_TIMEOUT_US))
             hv_cpu_missing[cpu] = "it is busy with something else of m1n1";
         if (hv_cpu_missing[cpu])
             continue;
@@ -645,27 +668,25 @@ void hv_start(void *entry, u64 regs[4])
     udelay(200000);
     spin_lock(&bhl);
 
+    bool all_back = true;
+
     for (int i = 0; i < MAX_CPUS; i++) {
         /* One that is not in the guest any more may not be back where it waits yet */
         if (i == boot_cpu_idx || !hv_cpu_entry[i].count)
             continue;
-        if (hv_started_cpus[i])
-            printf("HV: Waiting for CPU %d to exit\n", i);
         spin_unlock(&bhl);
-        smp_wait(i);
+        bool back = hv_cpu_waits(i, HV_EXIT_TIMEOUT_US);
         spin_lock(&bhl);
+        if (!back) {
+            printf("HV: CPU %d did not exit\n", i);
+            all_back = false;
+        }
     }
 
-    printf("HV: All CPUs exited\n");
-    hv_vgic_report();
+    if (all_back)
+        printf("HV: All CPUs exited\n");
+    hv_report();
     hv_vgic_stop();
-    hv_wfi_report();
-    hv_exc_report();
-    hv_stack_report();
-    hv_psci_report();
-    hv_pmu_report();
-    hv_dbg_report();
-    hv_xtrack_report();
     spin_unlock(&bhl);
 }
 
@@ -750,6 +771,12 @@ static void hv_enter_secondary(void)
 
     hv_arm_tick(smp_id() != hv_lead_cpu());
     hv_stack_mark();
+    /*
+     * What waits for this core already: it would otherwise only get it the next time it is in
+     * EL2. No lock: hv_vgic_deliver() changes only this core's own state, and what it shares
+     * with the others only atomically.
+     */
+    hv_vgic_deliver();
     hv_enter_guest(e->regs[0], e->regs[1], e->regs[2], e->regs[3], e->entry, HV_CPU_ON_SPSR);
 }
 
@@ -777,7 +804,7 @@ bool hv_start_secondary(int cpu, void *entry, u64 regs[4])
         return false;
     }
 
-    if (!hv_cpu_waits(cpu)) {
+    if (!hv_cpu_waits(cpu, HV_IDLE_TIMEOUT_US)) {
         printf("HV: CPU %d is busy with something else of m1n1\n", cpu);
         return false;
     }
@@ -1000,6 +1027,11 @@ void hv_maybe_exit(void)
 
     /* Before the lock: who has it may wait for this in hv_rendezvous() */
     __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
+    /*
+     * As in hv_exc_entry(), an SError stays pending while this core waits for the lock: the one
+     * that has it may be printing what was counted. The core leaves the guest with it masked.
+     */
+    sysop("msr daifset, 4");
     spin_lock(&bhl);
     hv_leave_guest();
 }
