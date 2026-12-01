@@ -108,6 +108,12 @@ With --bugcheck the script looks, when the guest has stopped and before it leave
 what the Windows kernel has recorded of a bug check: the stop code and its four parameters,
 which without a kernel debugger appear nowhere else. It prints them and writes the memory
 they may be about to the directory given (bugcheck.py). This is the same with both loaders.
+
+With --disk-back the script reads the boot disk back, when the guest has stopped, after
+--bugcheck and before it leaves the guest, and writes it to the file given. The firmware
+registers the disk where it lies and Windows writes to it there: what Windows has written to
+the disk, such as the logs an answer file copies to it, is in that range of guest memory and
+nowhere else. This is the same with both loaders.
 """
 import sys, os, pathlib, argparse, signal, struct, threading, hashlib, time, socket, select
 
@@ -158,6 +164,11 @@ parser.add_argument("--bugcheck", type=pathlib.Path, metavar="DIR",
                          "kernel recorded of a bug check, print it, and write the memory its "
                          "parameters may be about to this directory. Those files are memory of "
                          "Windows: the directory is not to be inside a repository")
+parser.add_argument("--disk-back", type=pathlib.Path, metavar="FILE",
+                    help="when the guest has stopped, after --bugcheck, read the boot disk back "
+                         "from guest memory, with what Windows has written to it, and write it "
+                         "to this file. The file holds Windows: it is not to be inside a "
+                         "repository")
 parser.add_argument("--image-only", action="store_true",
                     help="only check the firmware image and the disk image; do not open any port")
 parser.add_argument("--check-only", action="store_true",
@@ -179,9 +190,14 @@ if args.loader == "m1n1" and args.xtrack == "off":
     parser.error("--loader m1n1: m1n1 always turns execution tracking on")
 if args.no_host and args.loader != "m1n1":
     parser.error("--no-host: only m1n1 can go on without a host (--loader m1n1)")
-if args.no_host and (args.wait_debugger or args.bugcheck):
+if args.no_host and (args.wait_debugger or args.bugcheck or args.disk_back):
     parser.error("--no-host: without a host there is no serial port for a debugger, and "
                  "nobody to look at the guest when it stops")
+if args.disk_back and not args.disk:
+    parser.error("--disk-back: without --disk there is no boot disk to read back")
+# Said now rather than when the guest has stopped, after the whole run
+if args.disk_back and not args.disk_back.parent.is_dir():
+    parser.error(f"--disk-back: {args.disk_back.parent} is not a directory")
 
 PAGE = 0x4000
 
@@ -206,7 +222,7 @@ GPT_OFFSET = 512
 GPT_SIGNATURE = b"EFI PART"
 # The disk goes up in pieces: a compressed piece has to fit into the 128 MB of the target's
 # memory that this script keeps as its heap (ProxyUtils below), and P_GZDEC takes its sizes
-# in 32 bits (src/proxy.c)
+# in 32 bits (src/proxy.c). --disk-back reads it back in pieces of the same size.
 DISK_PIECE = 16 << 20
 
 # ---- the image, offline --------------------------------------------------------------
@@ -666,6 +682,32 @@ def bugcheck_report():
               f"({type(e).__name__}: {e})")
     sys.stdout.flush()
 
+def read_disk_back():
+    """--disk-back. Called after bugcheck_report(), while the guest is stopped and has not
+    been left: the range load_disk() wrote the disk to, as Windows has left it. Whatever
+    goes wrong here is said and nothing more, as in bugcheck_report()."""
+    if not args.disk_back:
+        return
+    print(f"Reading the boot disk back (0x{layout.disk_size:x} bytes at "
+          f"0x{layout.disk_base:x}) to {args.disk_back}...", flush=True)
+    started = time.monotonic()
+    done = 0
+    try:
+        with open(args.disk_back, "wb") as f:
+            while done < layout.disk_size:
+                piece = iface.readmem(layout.disk_base + done,
+                                      min(DISK_PIECE, layout.disk_size - done))
+                f.write(piece)
+                done += len(piece)
+    except Exception as e:
+        print(f"PROBLEM: the boot disk was not read back: 0x{done:x} of 0x{layout.disk_size:x} "
+              f"bytes are in {args.disk_back} ({type(e).__name__}: {e})")
+    else:
+        elapsed = max(time.monotonic() - started, 0.001)
+        print(f"Boot disk read back: 0x{done:x} bytes in {elapsed:.1f} s, "
+              f"{done / (1 << 20) / elapsed:.1f} MB/s")
+    sys.stdout.flush()
+
 # The events with which the hypervisor says that it has stopped the guest for good
 # (src/hv/hv_psci.c), by their names in HV_EVENT (proxyclient/m1n1/hv/types.py)
 GUEST_STOPS = {
@@ -840,9 +882,10 @@ def m1n1_loads():
                    "machine would stop here and show why on its screen")
         print(f"Run ended: {why} ({event})")
         guest_ran(run.entering)
-        # First, before anything that has not been done on the machine before: this needs
+        # First, before anything that has not been done on the machine before: these need
         # only registers and memory read
         bugcheck_report()
+        read_disk_back()
         ctx = iface.readstruct(info, ExcInfo)
         where = ""
         if layout.image_base <= ctx.elr < layout.image_base + layout.image_size:
@@ -1068,6 +1111,7 @@ def stop_guest(entry_msg=None, exit_msg=None):
     print(f"Run ended: {why} ({hv.exc_reason.name}/{event})")
     guest_ran(entered)
     bugcheck_report()
+    read_disk_back()
     where = ""
     if layout.image_base <= ctx.elr < layout.image_base + layout.image_size:
         where = f" (firmware image + 0x{ctx.elr - layout.image_base:x})"
