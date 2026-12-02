@@ -39,6 +39,7 @@ struct hv_lock_wait {
 static struct hv_lock_wait lock_wait[MAX_CPUS];
 
 void hv_gexit(void);
+void hv_report(void);
 
 static u64 stolen_time = 0;
 static u64 exc_entry_time;
@@ -84,6 +85,13 @@ static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, 
     };
 
     hv_wdt_suspend();
+    /*
+     * Every core is in EL2: what was counted up to here, before the host does anything. It
+     * does not depend on the guest being left in the end without trouble, and the waits that
+     * stopping the guest causes are not in it.
+     */
+    if (reason == START_HV && type == HV_USER_INTERRUPT)
+        hv_report();
     int ret = uartproxy_run(&start);
     hv_wdt_resume();
 
@@ -105,6 +113,18 @@ static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, 
     }
 }
 
+/*
+ * Take the lock again after letting another core have it. As in hv_exc_entry(), SErrors stay
+ * pending while this core waits for it, and are back on once it is held.
+ */
+static void hv_relock(void)
+{
+    sysop("msr daifset, 4");
+    spin_lock(&bhl);
+    if (!(mrs(ISR_EL1) & ISR_A))
+        sysop("msr daifclr, 4");
+}
+
 void hv_maybe_switch_cpu(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type,
                          void *extra)
 {
@@ -117,7 +137,7 @@ void hv_maybe_switch_cpu(struct exc_info *ctx, uartproxy_boot_reason_t reason, u
             spin_unlock(&bhl);
             while (hv_want_cpu != -1)
                 sysop("dmb sy");
-            spin_lock(&bhl);
+            hv_relock();
         }
     }
 }
@@ -138,7 +158,7 @@ void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type
             spin_unlock(&bhl);
             while ((hv_pinned_cpu != -1 && hv_pinned_cpu != smp_id()) || hv_want_cpu != -1)
                 sysop("dmb sy");
-            spin_lock(&bhl);
+            hv_relock();
         }
     }
 
