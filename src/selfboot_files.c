@@ -26,9 +26,13 @@ int selfboot_read_files(struct selfboot_layout *l, const char *part_uuid)
         return -1;
     printf("selfboot: " SELFBOOT_IMAGE_FILE ": 0x%lx bytes\n", size);
 
+    /* The boot disk may be left out: the firmware then boots from the SSD. readfile says why */
     if (rust_read_file(part_uuid, SELFBOOT_DISK_FILE, (void *)l->disk_base, selfboot_disk_room(l),
-                       &size) < 0 ||
-        selfboot_layout_disk(l, size) < 0 || selfboot_check_disk((void *)l->disk_base, size) < 0)
+                       &size) < 0) {
+        printf("selfboot: no " SELFBOOT_DISK_FILE ": the firmware starts without a boot disk\n");
+        return selfboot_layout_disk(l, 0);
+    }
+    if (selfboot_layout_disk(l, size) < 0 || selfboot_check_disk((void *)l->disk_base, size) < 0)
         return -1;
     printf("selfboot: " SELFBOOT_DISK_FILE ": 0x%lx bytes\n", size);
     return 0;

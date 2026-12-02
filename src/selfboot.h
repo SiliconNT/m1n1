@@ -79,7 +79,7 @@ u64 selfboot_image_room(const struct selfboot_layout *l);
 /* The image, read to image_base, has this size: sets bootargs, aicmap and disk_base */
 int selfboot_layout_image(struct selfboot_layout *l, u64 size);
 
-/* The same for the boot disk: valid after selfboot_layout_image() */
+/* The same for the boot disk: valid after selfboot_layout_image(). Size 0: there is none */
 u64 selfboot_disk_room(const struct selfboot_layout *l);
 int selfboot_layout_disk(struct selfboot_layout *l, u64 size);
 
@@ -94,8 +94,9 @@ void selfboot_boot_args(struct boot_args *out, const struct boot_args *cur,
 
 /*
  * The device tree of the guest, written to `dest` (adt_base): a copy of m1n1's, `size` bytes,
- * with DeviceTree, BootArgs, RAMDisk and AICToGIC in /chosen/memory-map. m1n1's own is not
- * changed. The table is to be written by then: aicmap_size is what AICToGIC says.
+ * with DeviceTree, BootArgs, RAMDisk (if there is a boot disk) and AICToGIC in
+ * /chosen/memory-map. m1n1's own is not changed. The table is to be written by then:
+ * aicmap_size is what AICToGIC says.
  */
 int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l);
 /*
@@ -117,8 +118,8 @@ int selfboot_adt_unname(void *dest, const char *path);
 
 /*
  * selfboot_files.c, in a build with CHAINLOADING: reads the two files from the partition to
- * where the layout has them, and checks them. Starting and stopping the SSD controller is the
- * caller's.
+ * where the layout has them, and checks them. The boot disk may be missing: the firmware then
+ * starts without one. Starting and stopping the SSD controller is the caller's.
  */
 int selfboot_read_files(struct selfboot_layout *l, const char *part_uuid);
 
@@ -134,9 +135,10 @@ int selfboot_run(const char *part_uuid);
 
 /*
  * The same, for the proxy, when a host has put the two files where the layout above
- * phys_base has them: nothing is read. phys_base has to leave m1n1 as much above its heap as
- * selfboot_run() does. With HV_HOST_CONNECTED the port m1n1 talks to the host over,
- * uartproxy_iodev, stays a console, and what the guest writes to its UART goes there too.
+ * phys_base has them: nothing is read. disk_size 0: the host has put no boot disk there.
+ * phys_base has to leave m1n1 as much above its heap as selfboot_run() does. With
+ * HV_HOST_CONNECTED the port m1n1 talks to the host over, uartproxy_iodev, stays a console,
+ * and what the guest writes to its UART goes there too.
  * With HV_HOST_NONE the host is not staying, and the guest runs as if m1n1 had read the files
  * itself (SiliconNT docs/findings/0068, how R37 tests a machine without a host).
  */

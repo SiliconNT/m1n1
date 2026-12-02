@@ -129,7 +129,7 @@ int selfboot_layout_disk(struct selfboot_layout *l, u64 size)
         return -1;
     }
     l->disk_size = size;
-    l->top = ALIGN_UP(l->disk_base + size, SELFBOOT_PAGE);
+    l->top = size ? ALIGN_UP(l->disk_base + size, SELFBOOT_PAGE) : l->aicmap + SELFBOOT_AICMAP_SIZE;
     return 0;
 }
 
@@ -286,8 +286,11 @@ int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l)
         set_range(dest, node, "BootArgs", l->bootargs, SELFBOOT_BOOTARGS_SIZE) < 0)
         return -1;
 
-    /* The size of each in bytes, not rounded: of the table, what the firmware is to read */
-    if (add_range(dest, node, RAMDISK, l->disk_base, l->disk_size) < 0)
+    /*
+     * The size of each in bytes, not rounded: of the table, what the firmware is to read.
+     * Without a boot disk there is no RAMDisk entry, as with run_firmware.py without --disk
+     */
+    if (l->disk_size && add_range(dest, node, RAMDISK, l->disk_base, l->disk_size) < 0)
         return -1;
     return add_range(dest, node, AICTOGIC, l->aicmap, l->aicmap_size);
 }
