@@ -731,8 +731,7 @@ int display_init(void)
         return display_configure(NULL);
 #endif
     } else {
-        if (!display_is_external && (cur_boot_args.video.depth & FB_DEPTH_MASK) == 30 &&
-            firmware_dcp_set_surface_verified()) {
+        if (!display_is_external && (cur_boot_args.video.depth & FB_DEPTH_MASK) == 30) {
             printf("display: Internal display with 10 bits per color, changing to BGRA\n");
             if (display_set_bgra() > 0)
                 return 1;
