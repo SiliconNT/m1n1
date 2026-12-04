@@ -979,23 +979,31 @@ if args.loader == "m1n1":
 # ---- --loader host: the hypervisor ---------------------------------------------------
 
 hv = HV(iface, p, u)
-# It is hv_init() of m1n1 that has every core come into EL2, whatever hv.smp says. With hv.smp
-# False, HV.setup_adt(), which HV.init() calls later, would take the nodes of the cores that do
-# not run out of /cpus of the guest's device tree. The firmware is to find every core of the
-# machine there, as it does when m1n1 does the loading (src/selfboot.c hands it m1n1's own
-# tree): /cpus is what it makes the MADT from. So for HV.setup_adt(), and for nothing else,
-# hv.smp says to leave the nodes.
+# The firmware is to see the guest's device tree as it does when m1n1 does the loading
+# (src/selfboot.c hands it m1n1's own tree). HV.setup_adt(), which HV.init() calls later,
+# edits two things of it that the firmware reads:
+# - It is hv_init() of m1n1 that has every core come into EL2, whatever hv.smp says. With
+#   hv.smp False, HV.setup_adt() would take the nodes of the cores that do not run out of
+#   /cpus, which the firmware makes the MADT from. So for HV.setup_adt(), and for nothing
+#   else, hv.smp says to leave the nodes.
+# - It renames product-name, product-description and product-soc-name of /product to say
+#   "m1n1 hypervisor", and the firmware takes product-soc-name for the processor name in
+#   SMBIOS. The three are put back as m1n1's own tree has them.
 hv.smp = False
 hv_setup_adt = hv.setup_adt
 
-def setup_adt_with_every_cpu():
+def setup_adt_as_m1n1_hands_it():
     hv.smp = True
     try:
         hv_setup_adt()
     finally:
         hv.smp = False
+    product = hv.adt["product"]
+    product.product_name = u.adt["product"].product_name
+    product.product_description = u.adt["product"].product_description
+    product.product_soc_name = u.adt["product"].product_soc_name
 
-hv.setup_adt = setup_adt_with_every_cpu
+hv.setup_adt = setup_adt_as_m1n1_hands_it
 hv.init()
 
 guest_cpus = [cpu.name for cpu in hv.adt["cpus"]]
