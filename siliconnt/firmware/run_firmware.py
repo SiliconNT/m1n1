@@ -116,6 +116,7 @@ the disk, such as the logs an answer file copies to it, is in that range of gues
 nowhere else. This is the same with both loaders.
 """
 import sys, os, pathlib, argparse, signal, struct, threading, hashlib, time, socket, select
+import secrets
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.append(str(HERE.parents[1] / "proxyclient"))
@@ -734,6 +735,18 @@ def wait_for_debugger():
     if not reader.relay.connected.wait(args.wait_debugger):
         sys.exit(f"Not going on: no kernel debugger connected within {args.wait_debugger} s. "
                  "The guest has not run.")
+
+# The firmware seeds its random numbers from random-seed of /chosen, which iBoot puts there
+# anew each time the machine starts. Loading again without restarting it, or a Windows
+# restart, which only stops the guest, does not go through iBoot: the seed would be the last
+# one. So each run puts a seed from the host, as long as the one there, into m1n1's own tree.
+# ADTNode.build() gives the tree back byte for byte, so the seed is all push_adt() changes.
+# Both loaders hand that tree over: m1n1 hands it to the guest itself, and HV.init() starts
+# from it (ProxyUtils.get_adt() returns what push_adt() wrote).
+chosen = u.adt["chosen"]
+chosen.random_seed = secrets.token_bytes(len(chosen.random_seed))
+u.push_adt()
+print(f"/chosen/random-seed: {len(chosen.random_seed)} new bytes from the host")
 
 # ---- --loader m1n1 -------------------------------------------------------------------
 
