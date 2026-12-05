@@ -146,8 +146,10 @@ class HV(Reloadable):
         self.sym_offset = 0
         self.symbols = []
         self.symbol_dict = {}
-        # By CPU. The guest starts CPUs without the host (PSCI): one that is new here has none.
+        # By CPU, and forgotten once the CPU has been let into the guest again: the guest starts
+        # CPUs without the host (PSCI). How often it had been when this was last used, by CPU:
         self.sysreg = defaultdict(dict)
+        self.sysreg_entry_count = {}
         self.novm = False
         self._in_handler = False
         self._sigint_pending = False
@@ -740,8 +742,13 @@ class HV(Reloadable):
                 self.log("Guest is shutting down CPU")
                 self.p.hv_exit_cpu()
         elif enc in shadow:
+            cpu = self.ctx.cpu_id
+            entries = self.p.hv_cpu_entry_count(cpu)
+            if self.sysreg_entry_count.get(cpu) != entries:
+                self.sysreg[cpu] = {}
+                self.sysreg_entry_count[cpu] = entries
             if iss.DIR == MSR_DIR.READ:
-                value = self.sysreg[self.ctx.cpu_id].setdefault(enc, 0)
+                value = self.sysreg[cpu].setdefault(enc, 0)
                 self.log(f"Shadow: mrs x{iss.Rt}, {name} = {value:x}")
                 if iss.Rt != 31:
                     ctx.regs[iss.Rt] = value
@@ -749,7 +756,7 @@ class HV(Reloadable):
                 if iss.Rt != 31:
                     value = ctx.regs[iss.Rt]
                 self.log(f"Shadow: msr {name}, x{iss.Rt} = {value:x}")
-                self.sysreg[self.ctx.cpu_id][enc] = value
+                self.sysreg[cpu][enc] = value
         elif enc in skip or (enc in ro and iss.DIR == MSR_DIR.WRITE):
             if iss.DIR == MSR_DIR.READ:
                 self.log(f"Skip: mrs x{iss.Rt}, {name} = 0")
@@ -1193,9 +1200,10 @@ class HV(Reloadable):
             self.cont()
 
     def step(self):
+        if not self.p.hv_pin_cpu(self.ctx.cpu_id):
+            raise Exception(f"CPU #{self.ctx.cpu_id} is not in the guest, cannot step it")
         self.u.msr(MDSCR_EL1, MDSCR(SS=1, MDE=1).value)
         self.ctx.spsr.SS = 1
-        self.p.hv_pin_cpu(self.ctx.cpu_id)
         self._switch_context()
         self.p.hv_pin_cpu(0xffffffffffffffff)
 
@@ -1675,8 +1683,8 @@ class HV(Reloadable):
         index = node.cpu_id
         self.log(f" CPU #{index}: RVBAR = {entry:#x}")
 
-        self.sysreg[index] = {}
-        self.p.hv_start_secondary(index, entry)
+        if not self.p.hv_start_secondary(index, entry):
+            self.log(f" CPU #{index} could not be let into the guest (m1n1 has said why)")
 
     def setup_adt(self):
         self.adt["product"].product_name += " on m1n1 hypervisor"
@@ -2361,8 +2369,8 @@ class HV(Reloadable):
 
         set_sigquit_stackdump_handler()
 
-        if self.wdt_cpu is not None:
-            self.p.hv_wdt_start(self.wdt_cpu)
+        if self.wdt_cpu is not None and not self.p.hv_wdt_start(self.wdt_cpu):
+            raise Exception(f"CPU #{self.wdt_cpu} cannot run the watchdog (m1n1 has said why)")
         # Does not return
 
         self.started = True

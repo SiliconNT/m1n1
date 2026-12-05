@@ -1,0 +1,171 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+/*
+ * The big hypervisor lock: an MCS queue lock, so that the cores get it in the order they asked
+ * for it. With the lock that lets whoever gets there first win, the efficiency cores did not get
+ * it for as long as the guest kept the performance cores busy (SiliconNT docs/findings/0232).
+ *
+ * Every core has a node of its own. A core that wants the lock puts itself at the tail of the
+ * queue, tells the core ahead of it, if there is one, that it is next, and waits on its own node
+ * until that core hands the lock over. Handing it over touches the next core's node only.
+ *
+ * A core never takes the lock again while it has it.
+ */
+
+#include "hv.h"
+#include "assert.h"
+#include "cpu_regs.h"
+#include "smp.h"
+#include "utils.h"
+
+struct hv_lock_node {
+    u32 next;    // the core queued behind this one plus 1, 0 while there is none
+    u32 waiting; // not 0 until the core ahead hands the lock over
+} ALIGNED(64);
+
+static struct {
+    u32 tail;  // the last core in the queue plus 1, 0 when no core has the lock
+    int owner; // the core that has the lock, -1 when none has it
+} big_lock ALIGNED(64) = {0, -1};
+
+static struct hv_lock_node nodes[MAX_CPUS];
+
+/*
+ * How long each core waited for the lock, since hv_init(). Written only by its own core; the
+ * others read since, hv_lock_wait_began().
+ */
+struct hv_lock_wait {
+    u64 takes;
+    u64 ticks;   // waiting, in ticks of the system counter
+    u64 longest; // the longest wait
+    u64 since;   // when the wait going on now began, 0 when the core is not waiting
+} ALIGNED(64);
+
+static struct hv_lock_wait lock_wait[MAX_CPUS];
+
+/* On the boot core, from hv_init(), before any core is in the guest */
+void hv_lock_init(void)
+{
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++)
+        lock_wait[cpu] = (struct hv_lock_wait){0};
+}
+
+/*
+ * Sleep until the core ahead clears *waiting. LDAXR arms the exclusive monitor on it, and the
+ * store of the core ahead clears the monitor, which sets the event register (Arm DDI 0487 M.d
+ * D1.7.1.1): a store between the load and the WFE is not slept through.
+ */
+static void hv_lock_wait_turn(u32 *waiting)
+{
+    u32 tmp;
+
+    __asm__ volatile("1:\n"
+                     "\tldaxr\t%w0, %1\n"
+                     "\tcbz\t%w0, 2f\n"
+                     "\twfe\n"
+                     "\tb\t1b\n"
+                     "2:"
+                     : "=&r"(tmp)
+                     : "Q"(*waiting)
+                     : "memory");
+}
+
+/*
+ * Take the lock, and count how long this core waited for it. Whether the cores keep each other
+ * waiting is measured (SiliconNT docs/findings/0100), and where a core is waiting now can be
+ * told from another one.
+ */
+void hv_lock(void)
+{
+    int cpu = smp_id();
+    struct hv_lock_node *me = &nodes[cpu];
+    struct hv_lock_wait *w = &lock_wait[cpu];
+    u64 start = mrs(CNTPCT_EL0);
+
+    w->since = start;
+    me->next = 0;
+    me->waiting = 1;
+    /* Release: the core ahead sees the node as set above once it sees this core behind it */
+    u32 ahead = __atomic_exchange_n(&big_lock.tail, cpu + 1, __ATOMIC_ACQ_REL);
+    if (ahead) {
+        __atomic_store_n(&nodes[ahead - 1].next, cpu + 1, __ATOMIC_RELEASE);
+        hv_lock_wait_turn(&me->waiting);
+    }
+    __atomic_store_n(&big_lock.owner, cpu, __ATOMIC_RELAXED);
+
+    u64 ticks = mrs(CNTPCT_EL0) - start;
+
+    w->takes++;
+    w->ticks += ticks;
+    if (ticks > w->longest)
+        w->longest = ticks;
+    w->since = 0;
+}
+
+/* Take the lock if no core has it or is queued for it, without waiting */
+bool hv_try_lock(void)
+{
+    int cpu = smp_id();
+    u32 nobody = 0;
+
+    nodes[cpu].next = 0;
+    /* Release: a core that queues behind this one must not have its place overwritten by the 0 */
+    if (!__atomic_compare_exchange_n(&big_lock.tail, &nobody, cpu + 1, false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_RELAXED))
+        return false;
+    __atomic_store_n(&big_lock.owner, cpu, __ATOMIC_RELAXED);
+    return true;
+}
+
+void hv_unlock(void)
+{
+    int cpu = smp_id();
+    struct hv_lock_node *me = &nodes[cpu];
+
+    assert(__atomic_load_n(&big_lock.owner, __ATOMIC_RELAXED) == cpu);
+    __atomic_store_n(&big_lock.owner, -1, __ATOMIC_RELAXED);
+
+    u32 next = __atomic_load_n(&me->next, __ATOMIC_ACQUIRE);
+    if (!next) {
+        u32 mine = cpu + 1;
+
+        if (__atomic_compare_exchange_n(&big_lock.tail, &mine, 0, false, __ATOMIC_RELEASE,
+                                        __ATOMIC_RELAXED))
+            return;
+        /* Another core has put itself at the tail, and is about to tell this one */
+        while (!(next = __atomic_load_n(&me->next, __ATOMIC_ACQUIRE)))
+            ;
+    }
+    __atomic_store_n(&nodes[next - 1].waiting, 0, __ATOMIC_RELEASE);
+}
+
+/* The core that has the lock, -1 if none has it. For the log, from any core. */
+int hv_lock_owner(void)
+{
+    return __atomic_load_n(&big_lock.owner, __ATOMIC_RELAXED);
+}
+
+/*
+ * When this core began to wait for the lock, in ticks of the system counter, 0 if it is not
+ * waiting for it. For the log, from any core.
+ */
+u64 hv_lock_wait_began(int cpu)
+{
+    return __atomic_load_n(&lock_wait[cpu].since, __ATOMIC_RELAXED);
+}
+
+/* What each core waited for the lock, for the log. Called with the lock held. */
+void hv_lock_report(void)
+{
+    u64 freq = mrs(CNTFRQ_EL0);
+
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        struct hv_lock_wait *w = &lock_wait[cpu];
+
+        if (!w->takes)
+            continue;
+        printf("HV: lock: CPU %d took the hypervisor lock %ld times, %ld us waiting for it in "
+               "all, longest %ld us\n",
+               cpu, w->takes, w->ticks * 1000000 / freq, w->longest * 1000000 / freq);
+    }
+}

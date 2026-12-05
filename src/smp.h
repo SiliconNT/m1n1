@@ -25,12 +25,20 @@ void smp_stop_secondaries(bool deep_sleep);
 #define smp_call2(i, f, a, b)    smp_call4(i, f, a, b, 0, 0)
 #define smp_call3(i, f, a, b, c) smp_call4(i, f, a, b, c, 0)
 
-void smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3);
+bool smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3);
 
 u64 smp_wait(int cpu);
 
+/* A deadline of smp_call4_until() and smp_wait_until() that never comes */
+#define SMP_NO_DEADLINE UINT64_MAX
+
+bool smp_call4_until(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3, u64 deadline);
+bool smp_wait_until(int cpu, u64 deadline);
+
 bool smp_is_alive(int cpu);
 bool smp_is_idle(int cpu);
+u64 smp_call_count(int cpu);
+u64 smp_current_call(int cpu);
 bool smp_has_cpu(int cpu);
 int smp_cpus_beyond(void);
 uint64_t smp_get_mpidr(int cpu);

@@ -23,7 +23,9 @@
  * entry point is not looked at: if there is nothing to execute, execution tracking stops the
  * guest there (hv_xtrack.c). A core that EL2 does not have means that the firmware's tables
  * are not those of this machine. The guest would only find that a call failed; it is stopped
- * instead, and what it asked for and what there is is printed.
+ * instead, and what it asked for and what there is is printed. So it is when the core is not
+ * waiting, is busy with something else of m1n1, or does not get ready within the time it has
+ * (HV_CPU_ON_TIMEOUT_US, hv.c).
  *
  * CPU_OFF: the core leaves the guest and waits in EL2, where CPU_ON finds it. Any core, the boot
  * core too, which goes on taking the AIC lines for the guest there (hv.c, hv_boot_cpu_waits()).
@@ -82,6 +84,7 @@ extern bool hv_started_cpus[MAX_CPUS];
 static struct {
     u64 cpu_on;         // CPU_ON calls...
     u64 cpu_on_already; // ...of which were for a core the guest runs on
+    u64 cpu_on_longest; // the longest a core took to be let in, in ticks of the system counter
     u64 cpu_off;
     u64 version;
     u64 features;        // PSCI_FEATURES calls...
@@ -94,6 +97,7 @@ void hv_psci_init(void)
 {
     psci_stats.cpu_on = 0;
     psci_stats.cpu_on_already = 0;
+    psci_stats.cpu_on_longest = 0;
     psci_stats.cpu_off = 0;
     psci_stats.version = 0;
     psci_stats.features = 0;
@@ -154,18 +158,24 @@ static s64 hv_psci_cpu_on(struct exc_info *ctx)
     u64 affinity = ctx->regs[1] & PSCI_AFFINITY;
     int cpu = hv_psci_find_cpu(affinity);
     u64 regs[4] = {ctx->regs[3]}; /* context_id */
+    u64 start = mrs(CNTPCT_EL0);
 
     psci_stats.cpu_on++;
     if (cpu >= 0 && hv_started_cpus[cpu]) {
         psci_stats.cpu_on_already++;
         return PSCI_ALREADY_ON;
     }
-    if (cpu >= 0 && hv_start_secondary(cpu, (void *)ctx->regs[2], regs))
+    if (cpu >= 0 && hv_start_secondary(cpu, (void *)ctx->regs[2], regs)) {
+        u64 ticks = mrs(CNTPCT_EL0) - start;
+
+        if (ticks > psci_stats.cpu_on_longest)
+            psci_stats.cpu_on_longest = ticks;
         return PSCI_SUCCESS;
+    }
 
     printf("HV: PSCI: CPU_ON from the guest on CPU %ld at 0x%lx:\n", ctx->cpu_id, ctx->elr - 4);
     printf("HV: MPIDR 0x%lx (x1 = 0x%lx) is %s, stopping the guest\n", affinity, ctx->regs[1],
-           cpu < 0 ? "none of the CPUs in EL2" : "a CPU that cannot be started");
+           cpu < 0 ? "none of the CPUs in EL2" : "a CPU that could not be let in, as said above");
     hv_psci_print_cpus();
     hv_psci_stop(ctx, HV_GUEST_HVC);
 }
@@ -234,8 +244,10 @@ bool hv_psci_hvc(struct exc_info *ctx, u16 imm)
 
 void hv_psci_report(void)
 {
-    printf("HV: PSCI: %ld CPU_ON (%ld said already on), %ld CPU_OFF\n", psci_stats.cpu_on,
-           psci_stats.cpu_on_already, psci_stats.cpu_off);
+    printf("HV: PSCI: %ld CPU_ON (%ld said already on, the longest letting a CPU in %ld us), %ld "
+           "CPU_OFF\n",
+           psci_stats.cpu_on, psci_stats.cpu_on_already,
+           psci_stats.cpu_on_longest * 1000000 / mrs(CNTFRQ_EL0), psci_stats.cpu_off);
     printf("HV: PSCI: %ld PSCI_VERSION, %ld PSCI_FEATURES (%ld said not supported), %ld calls of "
            "functions that are not there",
            psci_stats.version, psci_stats.features, psci_stats.features_absent, psci_stats.absent);

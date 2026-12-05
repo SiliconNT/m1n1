@@ -19,22 +19,31 @@ static int hv_wdt_cpu;
 
 static u64 cpu_dbg_base = 0;
 
+/* The last 8 breadcrumbs of a core, the oldest first, as a string */
+void hv_wdt_breadcrumbs_of(int cpu, char buf[9])
+{
+    u64 tmp = hv_wdt_breadcrumbs[cpu];
+    int n = 0;
+
+    for (int i = 56; i >= 0; i -= 8) {
+        char c = (tmp >> i) & 0xff;
+        if (c)
+            buf[n++] = c;
+    }
+    buf[n] = 0;
+}
+
 void hv_do_panic(void)
 {
     printf("Breadcrumbs:\n");
     for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        char crumbs[9];
+
         if (cpu > 0 && !smp_is_alive(cpu))
             continue;
 
-        u64 tmp = hv_wdt_breadcrumbs[cpu];
-
-        printf("CPU %2d: ", cpu);
-        for (int i = 56; i >= 0; i -= 8) {
-            char c = (tmp >> i) & 0xff;
-            if (c)
-                printf("%c", c);
-        }
-        printf("\n");
+        hv_wdt_breadcrumbs_of(cpu, crumbs);
+        printf("CPU %2d: %s\n", cpu, crumbs);
     }
 
     /* Without a host nobody would answer below: the guest is stopped for good (hv_stop.c) */
@@ -150,10 +159,11 @@ void hv_wdt_init(void)
     cpu_dbg_base = reg[0];
 }
 
-void hv_wdt_start(int cpu)
+/* Watch the guest from this core (P_HV_WDT_START). Returns false if it cannot take that on. */
+bool hv_wdt_start(int cpu)
 {
     if (hv_wdt_active)
-        return;
+        return true;
 
     hv_wdt_cpu = cpu;
     memset((void *)hv_wdt_breadcrumbs, 0, sizeof(hv_wdt_breadcrumbs));
@@ -161,7 +171,13 @@ void hv_wdt_start(int cpu)
     hv_wdt_pet();
     hv_wdt_active = true;
     hv_wdt_enabled = true;
-    smp_call4(hv_wdt_cpu, hv_wdt_main, 0, 0, 0, 0);
+    if (!smp_call4(hv_wdt_cpu, hv_wdt_main, 0, 0, 0, 0)) {
+        printf("HV: CPU %d is busy with something else of m1n1, no watchdog\n", cpu);
+        hv_wdt_active = false;
+        hv_wdt_enabled = false;
+        return false;
+    }
+    return true;
 }
 
 void hv_wdt_stop(void)

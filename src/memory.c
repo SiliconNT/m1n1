@@ -653,10 +653,11 @@ static void mmu_secondary_setup(void)
     write_sctlr(sctlr);
 }
 
-void mmu_init_secondary(int cpu)
+/* Returns false if the CPU has not done it by deadline (smp_call4_until()) */
+bool mmu_init_secondary(int cpu, u64 deadline)
 {
-    smp_call4(cpu, mmu_secondary_setup, 0, 0, 0, 0);
-    smp_wait(cpu);
+    return smp_call4_until(cpu, mmu_secondary_setup, 0, 0, 0, 0, deadline) &&
+           smp_wait_until(cpu, deadline);
 }
 
 void mmu_shutdown(void)
