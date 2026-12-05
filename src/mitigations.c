@@ -94,8 +94,10 @@ void mitigations_perform(void)
         if (i == boot_cpu_idx)
             continue;
         if (smp_is_alive(i)) {
-            smp_call0(i, apply_mitigations);
-            smp_wait(i);
+            if (smp_call0(i, apply_mitigations))
+                smp_wait(i);
+            else
+                printf("CPU %d is busy with a call, mitigations not applied on it\n", i);
         }
     }
 

@@ -343,8 +343,10 @@ int payload_run(void)
                 if (i == boot_cpu_idx)
                     continue;
                 if (smp_is_alive(i)) {
-                    smp_call0(i, do_enable_tso);
-                    smp_wait(i);
+                    if (smp_call0(i, do_enable_tso))
+                        smp_wait(i);
+                    else
+                        printf("CPU %d is busy with a call, TSO not enabled on it\n", i);
                 }
             }
             kboot_set_chosen("apple,tso", "");
