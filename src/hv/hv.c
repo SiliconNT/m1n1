@@ -335,9 +335,11 @@ static void hv_start_cpus(void)
 
         if (cpu == boot_cpu_idx) {
             line = hv_xtrack_line();
-        } else {
-            smp_call0(cpu, hv_xtrack_line);
+        } else if (smp_call0(cpu, hv_xtrack_line)) {
             line = smp_wait(cpu);
+        } else {
+            hv_cpu_missing[cpu] = "it is busy with something else of m1n1";
+            continue;
         }
         if (line < HV_XTRACK_LINE) {
             printf("HV: CPU %d: the smallest data cache line is %ld bytes, and cache maintenance "
@@ -803,10 +805,6 @@ static void hv_enter_secondary(void)
 {
     const struct hv_cpu_entry *e = &hv_cpu_entry[smp_id()];
 
-    /* The boot core takes no calls in the guest: the host is not to wait for it there */
-    if (smp_id() == boot_cpu_idx)
-        smp_boot_cpu_away();
-
     hv_arm_tick(smp_id() != hv_lead_cpu());
     hv_stack_mark();
     /*
@@ -818,17 +816,11 @@ static void hv_enter_secondary(void)
     hv_enter_guest(e->regs[0], e->regs[1], e->regs[2], e->regs[3], e->entry, HV_CPU_ON_SPSR);
 }
 
-/*
- * A core has not got through a step of hv_start_secondary() in time: it is not let into the
- * guest. Says which step, and where every core is.
- */
-static bool hv_start_secondary_timed_out(int cpu, const char *step)
+/* A core has not got through a step of hv_start_secondary() in time: which, and where all are */
+static void hv_print_cpu_on_timeout(int cpu, const char *step)
 {
-    __atomic_store_n(&hv_started_cpus[cpu], false, __ATOMIC_SEQ_CST);
-    __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(cpu), __ATOMIC_ACQUIRE);
     printf("HV: CPU %d timed out: it did not %s within %d us\n", cpu, step, HV_CPU_ON_TIMEOUT_US);
     hv_report_cpus();
-    return false;
 }
 
 /*
@@ -874,23 +866,32 @@ bool hv_start_secondary(int cpu, void *entry, u64 regs[4])
     if (hv_sptm_mode == SPTM_EMULATION)
         hv_sprr_init_secondary(cpu);
 
-    if (!mmu_init_secondary(cpu, deadline))
-        return hv_start_secondary_timed_out(cpu, "turn on its MMU");
+    if (!mmu_init_secondary(cpu, deadline)) {
+        hv_print_cpu_on_timeout(cpu, "turn on its MMU");
+        return false;
+    }
     if (!smp_call4_until(cpu, hv_init_secondary, (u64)&hv_secondary_info, 0, 0, 0, deadline) ||
-        !smp_wait_until(cpu, deadline))
-        return hv_start_secondary_timed_out(cpu, "take on the EL2 settings");
+        !smp_wait_until(cpu, deadline)) {
+        hv_print_cpu_on_timeout(cpu, "take on the EL2 settings");
+        return false;
+    }
 
     hv_should_exit[cpu] = false;
     __atomic_store_n(&hv_started_cpus[cpu], true, __ATOMIC_SEQ_CST);
     __atomic_or_fetch(&hv_cpus_in_guest, BIT(cpu), __ATOMIC_ACQUIRE);
 
-    if (!smp_call4_until(cpu, hv_enter_secondary, 0, 0, 0, 0, deadline))
-        return hv_start_secondary_timed_out(cpu, "set off into the guest");
+    if (!smp_call4_until(cpu, hv_enter_secondary, 0, 0, 0, 0, deadline)) {
+        /* Taken back: the guest is not to count on it */
+        __atomic_store_n(&hv_started_cpus[cpu], false, __ATOMIC_SEQ_CST);
+        __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(cpu), __ATOMIC_ACQUIRE);
+        hv_print_cpu_on_timeout(cpu, "set off into the guest");
+        return false;
+    }
     return true;
 }
 
-/* How often this core has been let into the guest since hv_init() (P_HV_CPU_ENTRIES) */
-u64 hv_cpu_entries(int cpu)
+/* How often this core has been let into the guest since hv_init() (P_HV_CPU_ENTRY_COUNT) */
+u64 hv_cpu_entry_count(int cpu)
 {
     return hv_cpu_entry[cpu].count;
 }

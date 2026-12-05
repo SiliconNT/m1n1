@@ -149,7 +149,7 @@ class HV(Reloadable):
         # By CPU, and forgotten once the CPU has been let into the guest again: the guest starts
         # CPUs without the host (PSCI). How often it had been when this was last used, by CPU:
         self.sysreg = defaultdict(dict)
-        self.sysreg_entries = {}
+        self.sysreg_entry_count = {}
         self.novm = False
         self._in_handler = False
         self._sigint_pending = False
@@ -743,10 +743,10 @@ class HV(Reloadable):
                 self.p.hv_exit_cpu()
         elif enc in shadow:
             cpu = self.ctx.cpu_id
-            entries = self.p.hv_cpu_entries(cpu)
-            if self.sysreg_entries.get(cpu) != entries:
+            entries = self.p.hv_cpu_entry_count(cpu)
+            if self.sysreg_entry_count.get(cpu) != entries:
                 self.sysreg[cpu] = {}
-                self.sysreg_entries[cpu] = entries
+                self.sysreg_entry_count[cpu] = entries
             if iss.DIR == MSR_DIR.READ:
                 value = self.sysreg[cpu].setdefault(enc, 0)
                 self.log(f"Shadow: mrs x{iss.Rt}, {name} = {value:x}")
@@ -2369,8 +2369,8 @@ class HV(Reloadable):
 
         set_sigquit_stackdump_handler()
 
-        if self.wdt_cpu is not None:
-            self.p.hv_wdt_start(self.wdt_cpu)
+        if self.wdt_cpu is not None and not self.p.hv_wdt_start(self.wdt_cpu):
+            raise Exception(f"CPU #{self.wdt_cpu} cannot run the watchdog (m1n1 has said why)")
         # Does not return
 
         self.started = True

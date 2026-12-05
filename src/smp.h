@@ -13,7 +13,6 @@ extern u8 secondary_stacks_el3[MAX_EL3_CPUS][SECONDARY_STACK_SIZE];
 void smp_secondary_entry(void);
 void smp_secondary_prep_el3(void);
 void smp_boot_cpu_wait(bool (*more)(void));
-void smp_boot_cpu_away(void);
 
 int smp_init(void);
 void smp_start_secondaries(void);
@@ -26,7 +25,7 @@ void smp_stop_secondaries(bool deep_sleep);
 #define smp_call2(i, f, a, b)    smp_call4(i, f, a, b, 0, 0)
 #define smp_call3(i, f, a, b, c) smp_call4(i, f, a, b, c, 0)
 
-void smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3);
+bool smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3);
 
 u64 smp_wait(int cpu);
 

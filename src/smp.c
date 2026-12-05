@@ -166,31 +166,14 @@ void smp_boot_cpu_wait(bool (*more)(void))
 
     while (more()) {
         target = me->target;
-        if (target) {
+        if (target)
             smp_take_call(me, target);
-            /* Back from where the call took it (smp_boot_cpu_away()) */
-            if (!me->flag) {
-                me->flag = 1;
-                sysop("dsb sy");
-            }
-        } else {
+        else
             sysop("wfe");
-        }
         sysop("isb");
     }
 
     me->flag = 0;
-    sysop("dsb sy");
-}
-
-/*
- * On the boot CPU, in a call it has taken in smp_boot_cpu_wait(), that takes it where it does not
- * take calls, such as into the guest of the hypervisor: nothing is called on it until the call
- * has returned (smp_call4()).
- */
-void smp_boot_cpu_away(void)
-{
-    spin_table[boot_cpu_idx].flag = 0;
     sysop("dsb sy");
 }
 
@@ -281,7 +264,10 @@ static void smp_stop_cpu(int index, const struct cpu_info *cpu, bool deep_sleep)
 
     u64 dsleep = deep_sleep;
     // Put the CPU to sleep
-    smp_call1(index, cpu_sleep, dsleep);
+    if (!smp_call1(index, cpu_sleep, dsleep)) {
+        printf("  Busy with a call it is not done with, not stopped.\n");
+        return;
+    }
 
     // If going into deep sleep, powering off the last core in a cluster kills our register
     // access, so just wait a bit.
@@ -588,15 +574,20 @@ void smp_send_ipi(int cpu)
     }
 }
 
-void smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3)
+/*
+ * Have the CPU run func with these arguments, and wait until it has taken the call. Returns
+ * false, and leaves its spin table as it is, if the CPU is not there to take it or has a call
+ * it is not done with, such as the hypervisor's that has it run the guest until it leaves.
+ */
+bool smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3)
 {
-    smp_call4_until(cpu, func, arg0, arg1, arg2, arg3, SMP_NO_DEADLINE);
+    return smp_call4_until(cpu, func, arg0, arg1, arg2, arg3, SMP_NO_DEADLINE);
 }
 
 /*
  * As smp_call4(), but waits for the CPU to take the call only until the system counter is past
- * deadline (timeout_calculate()). Returns false if it has not taken it by then, or is not there
- * to take it; the call stays where the CPU finds it.
+ * deadline (timeout_calculate()). Returns false as well if it has not taken it by then; the
+ * call stays where the CPU finds it.
  */
 bool smp_call4_until(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3, u64 deadline)
 {
@@ -607,6 +598,10 @@ bool smp_call4_until(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3
 
     /* Unless it is in smp_boot_cpu_wait() */
     if (cpu == boot_cpu_idx && !target->flag)
+        return false;
+
+    sysop("dmb sy");
+    if (target->target)
         return false;
 
     u64 flag = target->flag;

@@ -159,10 +159,11 @@ void hv_wdt_init(void)
     cpu_dbg_base = reg[0];
 }
 
-void hv_wdt_start(int cpu)
+/* Watch the guest from this core (P_HV_WDT_START). Returns false if it cannot take that on. */
+bool hv_wdt_start(int cpu)
 {
     if (hv_wdt_active)
-        return;
+        return true;
 
     hv_wdt_cpu = cpu;
     memset((void *)hv_wdt_breadcrumbs, 0, sizeof(hv_wdt_breadcrumbs));
@@ -170,7 +171,13 @@ void hv_wdt_start(int cpu)
     hv_wdt_pet();
     hv_wdt_active = true;
     hv_wdt_enabled = true;
-    smp_call4(hv_wdt_cpu, hv_wdt_main, 0, 0, 0, 0);
+    if (!smp_call4(hv_wdt_cpu, hv_wdt_main, 0, 0, 0, 0)) {
+        printf("HV: CPU %d is busy with something else of m1n1, no watchdog\n", cpu);
+        hv_wdt_active = false;
+        hv_wdt_enabled = false;
+        return false;
+    }
+    return true;
 }
 
 void hv_wdt_stop(void)

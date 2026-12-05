@@ -155,7 +155,7 @@ typedef enum {
     P_SELFBOOT_RUN,
     P_HV_AICMAP,
     P_HV_STARTED_CPUS,
-    P_HV_CPU_ENTRIES,
+    P_HV_CPU_ENTRY_COUNT,
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,
@@ -194,6 +194,8 @@ typedef enum {
 
 #define S_OK     0
 #define S_BADCMD -1
+/* smp_call4(): the CPU is not there to take the call, or has one it is not done with */
+#define S_REFUSED -2
 
 typedef struct {
     u64 opcode;
