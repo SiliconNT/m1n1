@@ -323,7 +323,8 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             mmu_restore(request->args[0]);
             break;
         case P_MMU_INIT_SECONDARY:
-            reply->retval = mmu_init_secondary(request->args[0], SMP_NO_DEADLINE);
+            if (!mmu_init_secondary(request->args[0], SMP_NO_DEADLINE))
+                reply->status = S_REFUSED;
             break;
 
         case P_XZDEC: {

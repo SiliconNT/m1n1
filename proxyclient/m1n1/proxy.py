@@ -1031,7 +1031,7 @@ class M1N1Proxy(Reloadable):
     def mmu_restore(self, flags):
         self.request(self.P_MMU_RESTORE, flags)
     def mmu_init_secondary(self, cpu):
-        return self.request(self.P_MMU_INIT_SECONDARY, cpu)
+        self.request(self.P_MMU_INIT_SECONDARY, cpu)
 
 
     def xzdec(self, inbuf, insize, outbuf=0, outsize=0):

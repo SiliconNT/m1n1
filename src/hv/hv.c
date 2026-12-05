@@ -335,11 +335,10 @@ static void hv_start_cpus(void)
 
         if (cpu == boot_cpu_idx) {
             line = hv_xtrack_line();
-        } else if (smp_call0(cpu, hv_xtrack_line)) {
-            line = smp_wait(cpu);
         } else {
-            hv_cpu_missing[cpu] = "it is busy with something else of m1n1";
-            continue;
+            bool taken = smp_call0(cpu, hv_xtrack_line);
+            assert(taken);
+            line = smp_wait(cpu);
         }
         if (line < HV_XTRACK_LINE) {
             printf("HV: CPU %d: the smallest data cache line is %ld bytes, and cache maintenance "

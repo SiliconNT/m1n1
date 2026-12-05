@@ -194,7 +194,10 @@ typedef enum {
 
 #define S_OK     0
 #define S_BADCMD -1
-/* smp_call4(): the CPU is not there to take the call, or has one it is not done with */
+/*
+ * smp_call4(), mmu_init_secondary(): the CPU is not there to take the call, or has one it is
+ * not done with
+ */
 #define S_REFUSED -2
 
 typedef struct {

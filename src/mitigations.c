@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "mitigations.h"
+#include "assert.h"
 #include "cpu_regs.h"
 #include "midr.h"
 #include "smp.h"
@@ -94,10 +95,9 @@ void mitigations_perform(void)
         if (i == boot_cpu_idx)
             continue;
         if (smp_is_alive(i)) {
-            if (smp_call0(i, apply_mitigations))
-                smp_wait(i);
-            else
-                printf("CPU %d is busy with a call, mitigations not applied on it\n", i);
+            bool taken = smp_call0(i, apply_mitigations);
+            assert(taken);
+            smp_wait(i);
         }
     }
 
