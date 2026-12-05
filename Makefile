@@ -133,6 +133,7 @@ HV_OBJECTS := $(patsubst %,hv/%, \
 	hv_dbg.o \
 	hv_exc.o \
 	hv_layout.o \
+	hv_lock.o \
 	hv_pmu.o \
 	hv_power.o \
 	hv_psci.o \

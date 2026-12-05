@@ -14,8 +14,6 @@
 
 #define TIME_ACCOUNTING
 
-extern spinlock_t bhl;
-
 #define PERCPU(x) pcpu[mrs(TPIDR_EL2)].x
 
 struct hv_pcpu_data {
@@ -28,15 +26,6 @@ struct hv_pcpu_data {
 } ALIGNED(64);
 
 struct hv_pcpu_data pcpu[MAX_CPUS];
-
-/* How long each core waited for the big lock, since hv_init(). Only touched by its own core. */
-struct hv_lock_wait {
-    u64 takes;
-    u64 ticks;   // waiting, in ticks of the system counter
-    u64 longest; // the longest wait
-} ALIGNED(64);
-
-static struct hv_lock_wait lock_wait[MAX_CPUS];
 
 void hv_gexit(void);
 void hv_report(void);
@@ -86,12 +75,14 @@ static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, 
 
     hv_wdt_suspend();
     /*
-     * Every core is in EL2: what was counted up to here, before the host does anything. It
-     * does not depend on the guest being left in the end without trouble, and the waits that
-     * stopping the guest causes are not in it.
+     * Every core is in EL2: where each is, and what was counted up to here, before the host does
+     * anything. It does not depend on the guest being left in the end without trouble, and the
+     * waits that stopping the guest causes are not in it.
      */
-    if (reason == START_HV && type == HV_USER_INTERRUPT)
+    if (reason == START_HV && type == HV_USER_INTERRUPT) {
+        hv_report_cpus();
         hv_report();
+    }
     int ret = uartproxy_run(&start);
     hv_wdt_resume();
 
@@ -120,7 +111,7 @@ static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, 
 static void hv_relock(void)
 {
     sysop("msr daifset, 4");
-    spin_lock(&bhl);
+    hv_lock();
     if (!(mrs(ISR_EL1) & ISR_A))
         sysop("msr daifclr, 4");
 }
@@ -134,7 +125,7 @@ void hv_maybe_switch_cpu(struct exc_info *ctx, uartproxy_boot_reason_t reason, u
             _hv_exc_proxy(ctx, reason, type, extra);
         } else {
             // Unlock the HV so the target CPU can get into the proxy
-            spin_unlock(&bhl);
+            hv_unlock();
             while (hv_want_cpu != -1)
                 sysop("dmb sy");
             hv_relock();
@@ -155,7 +146,7 @@ void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type
             _hv_exc_proxy(ctx, reason, type, extra);
         } else {
             // Unlock the HV so the target CPU can get into the proxy
-            spin_unlock(&bhl);
+            hv_unlock();
             while ((hv_pinned_cpu != -1 && hv_pinned_cpu != smp_id()) || hv_want_cpu != -1)
                 sysop("dmb sy");
             hv_relock();
@@ -180,49 +171,6 @@ void hv_exc_init_cpu(int cpu)
 {
     pcpu[cpu] = (struct hv_pcpu_data){0};
     reg_clr(SYS_IMP_APL_PMCR0, PMCR0_IACT | PMCR0_IMODE_MASK);
-}
-
-/* On the boot core, from hv_init(), before any core is in the guest */
-void hv_exc_init(void)
-{
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++)
-        lock_wait[cpu] = (struct hv_lock_wait){0};
-}
-
-/*
- * Take the big hypervisor lock, and count how long this core waited for it. Whether the cores
- * keep each other waiting is measured before anything is done about it (SiliconNT
- * docs/findings/0100).
- */
-void hv_lock(void)
-{
-    struct hv_lock_wait *w = &lock_wait[smp_id()];
-    u64 start = mrs(CNTPCT_EL0);
-
-    spin_lock(&bhl);
-
-    u64 ticks = mrs(CNTPCT_EL0) - start;
-
-    w->takes++;
-    w->ticks += ticks;
-    if (ticks > w->longest)
-        w->longest = ticks;
-}
-
-/* What each core waited for the lock, for the log. Called with the lock held. */
-void hv_exc_report(void)
-{
-    u64 freq = mrs(CNTFRQ_EL0);
-
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
-        struct hv_lock_wait *w = &lock_wait[cpu];
-
-        if (!w->takes)
-            continue;
-        printf("HV: lock: CPU %d took the hypervisor lock %ld times, %ld us waiting for it in "
-               "all, longest %ld us\n",
-               cpu, w->takes, w->ticks * 1000000 / freq, w->longest * 1000000 / freq);
-    }
 }
 
 void hv_set_time_stealing(bool enabled, bool reset)
@@ -633,7 +581,7 @@ static void hv_exc_exit(struct exc_info *ctx)
      * again before it waits for the lock (hv_start(), hv_enter_secondary()).
      */
     __atomic_or_fetch(&hv_cpus_in_guest, BIT(smp_id()), __ATOMIC_ACQUIRE);
-    spin_unlock(&bhl);
+    hv_unlock();
     hv_maybe_exit();
 
     hv_set_spsr(ctx->spsr);
