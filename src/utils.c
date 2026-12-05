@@ -169,6 +169,59 @@ void spin_lock(spinlock_t *lock)
     lock->count++;
 }
 
+/*
+ * spin_lock(), but false once the system counter is past deadline without the lock. It does not
+ * sleep in WFE as spin_lock() does: with no event to wake it, it would not see the deadline pass.
+ */
+bool spin_lock_until(spinlock_t *lock, u64 deadline)
+{
+    s64 me = smp_id();
+    if (__atomic_load_n(&lock->lock, __ATOMIC_ACQUIRE) == me) {
+        lock->count++;
+        return true;
+    }
+
+    for (;;) {
+        s64 none = -1;
+        if (__atomic_compare_exchange_n(&lock->lock, &none, me, false, __ATOMIC_ACQUIRE,
+                                        __ATOMIC_RELAXED))
+            break;
+        if (timeout_expired(deadline))
+            return false;
+    }
+
+    lock->count++;
+    return true;
+}
+
+/*
+ * The last 8 breadcrumbs of each core: where it went last, a character for each place, for when
+ * it does not come back (hv_report_cpus(), iodev_stuck())
+ */
+static volatile u64 breadcrumbs[MAX_CPUS];
+
+void breadcrumb(char c)
+{
+    int cpu = smp_id();
+
+    breadcrumbs[cpu] = (breadcrumbs[cpu] << 8) | (u8)c;
+    sysop("dmb ish");
+}
+
+/* The last 8 breadcrumbs of a core, the oldest first, as a string */
+void breadcrumbs_of(int cpu, char buf[9])
+{
+    u64 tmp = breadcrumbs[cpu];
+    int n = 0;
+
+    for (int i = 56; i >= 0; i -= 8) {
+        char c = (tmp >> i) & 0xff;
+        if (c)
+            buf[n++] = c;
+    }
+    buf[n] = 0;
+}
+
 void spin_unlock(spinlock_t *lock)
 {
     s64 me = smp_id();

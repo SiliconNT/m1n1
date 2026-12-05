@@ -3,7 +3,6 @@
 #include "hv.h"
 #include "adt.h"
 #include "smp.h"
-#include "string.h"
 #include "uart.h"
 #include "utils.h"
 
@@ -13,25 +12,10 @@ static bool hv_wdt_active = false;
 static bool hv_wdt_enabled = false;
 static volatile u64 hv_wdt_timestamp = 0;
 static u64 hv_wdt_timeout = 0;
-static volatile u64 hv_wdt_breadcrumbs[MAX_CPUS] = {0};
 
 static int hv_wdt_cpu;
 
 static u64 cpu_dbg_base = 0;
-
-/* The last 8 breadcrumbs of a core, the oldest first, as a string */
-void hv_wdt_breadcrumbs_of(int cpu, char buf[9])
-{
-    u64 tmp = hv_wdt_breadcrumbs[cpu];
-    int n = 0;
-
-    for (int i = 56; i >= 0; i -= 8) {
-        char c = (tmp >> i) & 0xff;
-        if (c)
-            buf[n++] = c;
-    }
-    buf[n] = 0;
-}
 
 void hv_do_panic(void)
 {
@@ -42,7 +26,7 @@ void hv_do_panic(void)
         if (cpu > 0 && !smp_is_alive(cpu))
             continue;
 
-        hv_wdt_breadcrumbs_of(cpu, crumbs);
+        breadcrumbs_of(cpu, crumbs);
         printf("CPU %2d: %s\n", cpu, crumbs);
     }
 
@@ -66,18 +50,13 @@ void hv_wdt_bark(void)
 
     uart_printf("Breadcrumbs: ");
     for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        char crumbs[9];
+
         if (cpu > 0 && !smp_is_alive(cpu))
             continue;
 
-        u64 tmp = hv_wdt_breadcrumbs[cpu];
-
-        uart_printf("CPU %2d: ", cpu);
-        for (int i = 56; i >= 0; i -= 8) {
-            char c = (tmp >> i) & 0xff;
-            if (c)
-                uart_putchar(c);
-        }
-        uart_putchar('\n');
+        breadcrumbs_of(cpu, crumbs);
+        uart_printf("CPU %2d: %s\n", cpu, crumbs);
     }
 
     uart_puts("Attempting to enter proxy");
@@ -131,12 +110,7 @@ void hv_wdt_resume(void)
 
 void hv_wdt_breadcrumb(char c)
 {
-    u64 cpu = mrs(TPIDR_EL2);
-    u64 tmp = hv_wdt_breadcrumbs[cpu];
-    tmp <<= 8;
-    tmp |= c;
-    hv_wdt_breadcrumbs[cpu] = tmp;
-    sysop("dmb ish");
+    breadcrumb(c);
 }
 
 void hv_wdt_init(void)
@@ -166,7 +140,6 @@ bool hv_wdt_start(int cpu)
         return true;
 
     hv_wdt_cpu = cpu;
-    memset((void *)hv_wdt_breadcrumbs, 0, sizeof(hv_wdt_breadcrumbs));
     hv_wdt_timeout = mrs(CNTFRQ_EL0) * WDT_TIMEOUT;
     hv_wdt_pet();
     hv_wdt_active = true;

@@ -60,6 +60,13 @@ void iodev_console_write(const void *buf, size_t length);
 void iodev_console_kick(void);
 void iodev_console_flush(void);
 
+/*
+ * How long m1n1 waits for the console lock, for room in a USB send ring and for USB to send what
+ * it has, before it gives up with iodev_stuck()
+ */
+#define IODEV_STUCK_US (10 * 1000 * 1000)
+void iodev_stuck(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+
 iodev_usage_t iodev_get_usage(iodev_id_t id);
 void iodev_set_usage(iodev_id_t id, iodev_usage_t usage);
 void *iodev_get_opaque(iodev_id_t id);

@@ -168,7 +168,7 @@ void hv_report_cpus(void)
         if (!smp_has_cpu(cpu))
             continue;
 
-        hv_wdt_breadcrumbs_of(cpu, crumbs);
+        breadcrumbs_of(cpu, crumbs);
         printf("HV: CPU %d: %s, spin table at %ld, in call 0x%lx, breadcrumbs \"%s\", ", cpu,
                hv_started_cpus[cpu] ? "in the guest" : "not in the guest", smp_call_count(cpu),
                smp_current_call(cpu), crumbs);
@@ -576,49 +576,53 @@ static bool hv_boot_cpu_waits(void)
     return true;
 }
 
-void hv_start(void *entry, u64 regs[4])
+/*
+ * Runs the guest until it is left. Returns whether every core has left it by then: true too
+ * when it was not entered.
+ */
+bool hv_start(void *entry, u64 regs[4])
 {
     if (boot_cpu_idx == -1) {
         printf("Boot CPU has not been found, can't start hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_cpus_ready()) {
         printf("HV: the guest would not have all its CPUs; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_vgic_ranges_free()) {
         printf("HV: the guest would not find its GIC; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     /* hv_init() has said why: no table of AIC lines and SPIs, or the GIC could not be mapped */
     if (!hv_vgic_ready()) {
         printf("HV: the guest would have no GIC; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_cpu_power_init()) {
         printf("HV: CPU power protection hooks failed; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_amcc_init()) {
         printf("HV: AMCC interrupt hook failed; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_cpu_state_setup_hook()) {
         printf("CPU state hook setup failed, can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     /* Both loaders have made every mapping by now: one check for the two */
     if (hv_pt_check_ctrr() < 0) {
         printf("HV: the guest has memory the other cores cannot write; can't start the "
                "hypervisor\n");
-        return;
+        return true;
     }
 
     /*
@@ -670,6 +674,7 @@ void hv_start(void *entry, u64 regs[4])
     hv_pinned_cpu = -1;
     hv_want_cpu = -1;
     hv_cpus_in_guest = BIT(smp_id());
+    hv_stop_entered(true);
 
     hv_write_cntvoff();
     hv_vgic_start();
@@ -708,13 +713,16 @@ void hv_start(void *entry, u64 regs[4])
         }
     }
 
-    if (all_back)
+    if (all_back) {
         printf("HV: All CPUs exited\n");
-    else
+        hv_stop_entered(false);
+    } else {
         hv_report_cpus();
+    }
     hv_report();
     hv_vgic_stop();
     hv_unlock();
+    return all_back;
 }
 
 /*
@@ -942,12 +950,13 @@ void hv_exit_all(void)
     hv_leave_guest();
 }
 
-void hv_rendezvous(void)
+/* Every core out of the guest into EL2. False if some are still in it after a while. */
+bool hv_rendezvous_try(void)
 {
     int timeout = 1000000;
 
     if (!__atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE))
-        return;
+        return true;
 
     /* IPI all CPUs. This might result in spurious IPIs to the guest... */
     for (int i = 0; i < MAX_CPUS; i++) {
@@ -958,11 +967,16 @@ void hv_rendezvous(void)
 
     while (timeout--) {
         if (!__atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE))
-            return;
+            return true;
     }
+    return false;
+}
 
-    hv_panic("HV: Failed to rendezvous, missing CPUs: 0x%lx (current: %d)\n",
-             __atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE), smp_id());
+void hv_rendezvous(void)
+{
+    if (!hv_rendezvous_try())
+        hv_panic("HV: Failed to rendezvous, missing CPUs: 0x%lx (current: %d)\n",
+                 __atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE), smp_id());
 }
 
 bool hv_switch_cpu(int cpu)

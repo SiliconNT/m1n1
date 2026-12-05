@@ -12,6 +12,7 @@
 #include "usb_dwc3.h"
 #include "adt.h"
 #include "dart.h"
+#include "iodev.h"
 #include "malloc.h"
 #include "memory.h"
 #include "ringbuffer.h"
@@ -93,6 +94,36 @@ enum ep0_state {
     USB_DWC3_EP0_STATE_DATA_SEND_STATUS_DONE
 };
 
+/*
+ * The last steps of endpoint 0, for when it does not get back to waiting for a SETUP packet
+ * (usb_dwc3_ep0_watch())
+ */
+#define EP0_LOG_LEN 64
+
+enum ep0_step_kind {
+    EP0_STEP_SETUP,        // a SETUP packet came
+    EP0_STEP_STATE,        // ep0_state changed
+    EP0_STEP_START_FAILED, // usb_dwc3_ep_start_transfer() failed
+    EP0_STEP_EVENT,        // an event that the state machine did not expect
+};
+
+struct ep0_step {
+    u64 time; // of the system counter
+    enum ep0_step_kind kind;
+    union {
+        u8 setup[8];
+        enum ep0_state state; // the new one
+        struct {
+            u8 ep;
+            int ret;
+        } start;
+        struct {
+            u8 ep;
+            u8 type;
+        } event;
+    };
+};
+
 typedef struct dwc3_dev {
     /* USB DRD */
     uintptr_t regs;
@@ -103,6 +134,11 @@ typedef struct dwc3_dev {
     u32 ep0_buffer_len;
     void *ep0_read_buffer;
     u32 ep0_read_buffer_len;
+
+    struct ep0_step ep0_log[EP0_LOG_LEN];
+    u32 ep0_log_count;  // steps logged in all; the last EP0_LOG_LEN are kept
+    u64 ep0_left_setup; // when endpoint 0 stopped waiting for a SETUP packet, 0 while it waits
+    bool ep0_log_shown; // since then
 
     void *evtbuffer;
     u32 evt_buffer_offset;
@@ -371,6 +407,92 @@ static const char *ep0_state_names[] = {
     "STATE_DATA_SEND_STATUS_DONE",
 };
 
+/* Endpoint 0 is two to the controller, one for each direction */
+static bool usb_dwc3_is_ep0(u8 ep)
+{
+    return ep == USB_LEP_CTRL_OUT || ep == USB_LEP_CTRL_IN;
+}
+
+static struct ep0_step *usb_dwc3_ep0_log(dwc3_dev_t *dev, enum ep0_step_kind kind)
+{
+    struct ep0_step *step = &dev->ep0_log[dev->ep0_log_count++ % EP0_LOG_LEN];
+
+    step->time = get_ticks();
+    step->kind = kind;
+    return step;
+}
+
+/* After an event: endpoint 0 has changed state, and has stopped or started waiting for SETUP */
+static void usb_dwc3_ep0_log_state(dwc3_dev_t *dev)
+{
+    usb_dwc3_ep0_log(dev, EP0_STEP_STATE)->state = dev->ep0_state;
+    if (dev->ep0_state == USB_DWC3_EP0_STATE_SETUP_HANDLE) {
+        dev->ep0_left_setup = 0;
+        dev->ep0_log_shown = false;
+    } else if (!dev->ep0_left_setup) {
+        dev->ep0_left_setup = get_ticks();
+    }
+}
+
+static void usb_dwc3_ep0_log_event(dwc3_dev_t *dev, const struct dwc3_event_depevt event)
+{
+    struct ep0_step *step = usb_dwc3_ep0_log(dev, EP0_STEP_EVENT);
+
+    step->event.ep = event.endpoint_number;
+    step->event.type = event.endpoint_event;
+}
+
+/* One step in at most 38 characters, two to a line on the screen, and how long ago it was */
+static void usb_dwc3_ep0_step_str(const struct ep0_step *step, u64 now, char *buf, size_t size)
+{
+    u64 ago = ticks_to_msecs(now - step->time);
+    const u8 *s = step->setup;
+
+    switch (step->kind) {
+        case EP0_STEP_SETUP:
+            snprintf(buf, size, "%6ld SETUP %02x%02x%02x%02x%02x%02x%02x%02x", ago, s[0], s[1],
+                     s[2], s[3], s[4], s[5], s[6], s[7]);
+            break;
+        case EP0_STEP_STATE:
+            /* Without "STATE_" */
+            snprintf(buf, size, "%6ld %s", ago, ep0_state_names[step->state] + 6);
+            break;
+        case EP0_STEP_START_FAILED:
+            snprintf(buf, size, "%6ld start on ep %d failed: %d", ago, step->start.ep,
+                     step->start.ret);
+            break;
+        case EP0_STEP_EVENT:
+            snprintf(buf, size, "%6ld ep %d %.14s", ago, step->event.ep,
+                     depvt_names[step->event.type]);
+            break;
+    }
+}
+
+/*
+ * Endpoint 0 has not waited for a SETUP packet for 1 s: its last steps and the controller are
+ * printed, once until it waits again
+ */
+static void usb_dwc3_ep0_watch(dwc3_dev_t *dev)
+{
+    u64 now = get_ticks();
+
+    if (!dev->ep0_left_setup || dev->ep0_log_shown || now - dev->ep0_left_setup < mrs(CNTFRQ_EL0))
+        return;
+
+    dev->ep0_log_shown = true;
+    usb_debug_printf("ep0 has not waited for SETUP for 1 s; last steps, ms ago:\n");
+    u32 n = min(dev->ep0_log_count, EP0_LOG_LEN);
+    for (u32 i = dev->ep0_log_count - n; i < dev->ep0_log_count; i += 2) {
+        char left[40], right[40] = "";
+
+        usb_dwc3_ep0_step_str(&dev->ep0_log[i % EP0_LOG_LEN], now, left, sizeof(left));
+        if (i + 1 < dev->ep0_log_count)
+            usb_dwc3_ep0_step_str(&dev->ep0_log[(i + 1) % EP0_LOG_LEN], now, right, sizeof(right));
+        printf("%-38s %s\n", left, right);
+    }
+    usb_dwc3_report(dev);
+}
+
 static u8 ep_to_num(u8 epno)
 {
     return (epno << 1) | (epno >> 7);
@@ -428,12 +550,23 @@ static int usb_dwc3_ep_configure(dwc3_dev_t *dev, u8 ep, u8 type, u32 max_packet
     return 0;
 }
 
+static int usb_dwc3_ep_start_transfer_failed(dwc3_dev_t *dev, u8 ep, int ret)
+{
+    if (usb_dwc3_is_ep0(ep)) {
+        struct ep0_step *step = usb_dwc3_ep0_log(dev, EP0_STEP_START_FAILED);
+
+        step->start.ep = ep;
+        step->start.ret = ret;
+    }
+    return ret;
+}
+
 static int usb_dwc3_ep_start_transfer(dwc3_dev_t *dev, u8 ep, uintptr_t trb_iova)
 {
     if (dev->endpoints[ep].xfer_in_progress) {
         usb_debug_printf(
             "Tried to start a transfer for ep 0x%02x while another transfer is ongoing.\n", ep);
-        return -1;
+        return usb_dwc3_ep_start_transfer_failed(dev, ep, -1);
     }
 
     dma_wmb();
@@ -441,7 +574,7 @@ static int usb_dwc3_ep_start_transfer(dwc3_dev_t *dev, u8 ep, uintptr_t trb_iova
         usb_dwc3_ep_command(dev, ep, DWC3_DEPCMD_STARTTRANSFER, trb_iova >> 32, (u32)trb_iova, 0);
     if (ret) {
         usb_debug_printf("cannot issue DWC3_DEPCMD_STARTTRANSFER for EP %d: %d.\n", ep, ret);
-        return ret;
+        return usb_dwc3_ep_start_transfer_failed(dev, ep, ret);
     }
 
     dev->endpoints[ep].xfer_in_progress = true;
@@ -803,6 +936,8 @@ static void usb_dwc3_ep0_handle_setup(dwc3_dev_t *dev)
 {
     const union usb_setup_packet *setup = dev->endpoints[0].xfer_buffer;
 
+    memcpy(usb_dwc3_ep0_log(dev, EP0_STEP_SETUP)->setup, setup, sizeof(*setup));
+
     switch (setup->raw.bmRequestType & USB_REQUEST_TYPE_MASK) {
         case USB_REQUEST_TYPE_STANDARD:
             usb_dwc3_ep0_handle_standard(dev, setup);
@@ -842,6 +977,7 @@ static void usb_dwc3_ep0_handle_xfer_done(dwc3_dev_t *dev, const struct dwc3_eve
 
         case USB_DWC3_EP0_STATE_IDLE:
         default:
+            usb_dwc3_ep0_log_event(dev, event);
             usb_debug_printf("invalid state in usb_dwc3_ep0_handle_xfer_done: %d, %s\n",
                              dev->ep0_state, ep0_state_names[dev->ep0_state]);
             usb_dwc3_ep_set_stall(dev, 0, 1);
@@ -881,6 +1017,7 @@ static void usb_dwc3_ep0_handle_xfer_not_ready(dwc3_dev_t *dev,
             break;
 
         default:
+            usb_dwc3_ep0_log_event(dev, event);
             usb_debug_printf(
                 "invalid state in usb_dwc3_ep0_handle_xfer_not_ready: %d, %s for ep %d (%x)\n",
                 dev->ep0_state, ep0_state_names[dev->ep0_state], event.endpoint_number,
@@ -992,8 +1129,11 @@ static void usb_dwc3_handle_event_ep(dwc3_dev_t *dev, const struct dwc3_event_de
          * this might be a bug, we sometimes get spurious events like these here.
          * ignoring them works just fine though
          */
-        if (dev->endpoints[event.endpoint_number].xfer_in_progress)
+        if (dev->endpoints[event.endpoint_number].xfer_in_progress) {
+            if (usb_dwc3_is_ep0(event.endpoint_number))
+                usb_dwc3_ep0_log_event(dev, event);
             return;
+        }
 
         switch (event.endpoint_number) {
             case USB_LEP_CTRL_IN:
@@ -1011,6 +1151,8 @@ static void usb_dwc3_handle_event_ep(dwc3_dev_t *dev, const struct dwc3_event_de
         }
     }
 
+    if (usb_dwc3_is_ep0(event.endpoint_number))
+        usb_dwc3_ep0_log_event(dev, event);
     usb_debug_printf("unhandled EP %02x event: %s (0x%02x) (%d)\n", event.endpoint_number,
                      depvt_names[event.endpoint_event], event.endpoint_event,
                      dev->endpoints[event.endpoint_number].xfer_in_progress);
@@ -1080,6 +1222,8 @@ void usb_dwc3_handle_events(dwc3_dev_t *dev)
     if (!dev)
         return;
 
+    usb_dwc3_ep0_watch(dev);
+
     u32 n_events = read32(dev->regs + DWC3_GEVNTCOUNT(0)) / sizeof(union dwc3_event);
     if (n_events == 0)
         return;
@@ -1088,7 +1232,11 @@ void usb_dwc3_handle_events(dwc3_dev_t *dev)
 
     const union dwc3_event *evtbuffer = dev->evtbuffer;
     for (u32 i = 0; i < n_events; ++i) {
+        enum ep0_state ep0_state = dev->ep0_state;
+
         usb_dwc3_handle_event(dev, evtbuffer[dev->evt_buffer_offset]);
+        if (dev->ep0_state != ep0_state)
+            usb_dwc3_ep0_log_state(dev);
 
         dev->evt_buffer_offset =
             (dev->evt_buffer_offset + 1) % (DWC3_EVENT_BUFFERS_SIZE / sizeof(union dwc3_event));
@@ -1347,7 +1495,6 @@ void usb_dwc3_putbyte(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe, u8 byte)
 size_t usb_dwc3_queue(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe, const void *buf, size_t count)
 {
     const u8 *p = buf;
-    size_t wrote, sent = 0;
 
     if (!dev || !dev->pipe[pipe].ready)
         return 0;
@@ -1356,18 +1503,26 @@ size_t usb_dwc3_queue(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe, const void *buf, 
     if (!device2host)
         return 0;
 
+    size_t sent = ringbuffer_write(p, count, device2host);
+    if (sent == count)
+        return sent;
+
+    /* The ring is full: USB is to send some of it first, within IODEV_STUCK_US */
+    u64 deadline = timeout_calculate(IODEV_STUCK_US);
     u8 ep = dev->pipe[pipe].ep_in;
 
-    while (count) {
-        wrote = ringbuffer_write(p, count, device2host);
-        count -= wrote;
-        p += wrote;
-        sent += wrote;
-        if (count) {
-            usb_dwc3_handle_events(dev);
-            usb_dwc3_cdc_start_bulk_in_xfer(dev, ep);
-        }
+    breadcrumb('Q');
+    while (sent < count) {
+        usb_dwc3_handle_events(dev);
+        /* The host has closed the pipe: the rest is dropped, as it is when it is closed already */
+        if (!dev->pipe[pipe].ready)
+            break;
+        usb_dwc3_cdc_start_bulk_in_xfer(dev, ep);
+        if (timeout_expired(deadline))
+            iodev_stuck("USB to take what pipe %d of usb-dwc3@%lx sends", pipe, dev->regs);
+        sent += ringbuffer_write(p + sent, count - sent, device2host);
     }
+    breadcrumb('q');
 
     return sent;
 }
@@ -1442,8 +1597,37 @@ void usb_dwc3_flush(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe)
         return;
 
     u8 ep = dev->pipe[pipe].ep_in;
+    u64 deadline = timeout_calculate(IODEV_STUCK_US);
 
+    breadcrumb('U');
     while (ringbuffer_get_used(device2host) != 0 || dev->endpoints[ep].xfer_in_progress) {
         usb_dwc3_handle_events(dev);
+        /* The host has closed the pipe: nothing more is sent */
+        if (!dev->pipe[pipe].ready)
+            break;
+        if (timeout_expired(deadline))
+            iodev_stuck("USB to send what pipe %d of usb-dwc3@%lx holds", pipe, dev->regs);
     }
+    breadcrumb('u');
+}
+
+/* The controller, endpoint 0 and the two pipes, for when USB is stuck */
+void usb_dwc3_report(dwc3_dev_t *dev)
+{
+    u32 busy = 0;
+
+    for (int i = 0; i < MAX_ENDPOINTS; i++)
+        if (dev->endpoints[i].xfer_in_progress)
+            busy |= BIT(i);
+
+    usb_debug_printf("GEVNTCOUNT 0x%x, DSTS 0x%x, next event %d\n",
+                     read32(dev->regs + DWC3_GEVNTCOUNT(0)), read32(dev->regs + DWC3_DSTS),
+                     dev->evt_buffer_offset);
+    usb_debug_printf("ep0 %s, transfers going on 0x%x\n", ep0_state_names[dev->ep0_state] + 6,
+                     busy);
+    for (int i = 0; i < CDC_ACM_PIPE_MAX; i++)
+        usb_debug_printf("pipe %d: %s, %zu bytes to send, %zu received\n", i,
+                         dev->pipe[i].ready ? "open" : "closed",
+                         ringbuffer_get_used(dev->pipe[i].device2host),
+                         ringbuffer_get_used(dev->pipe[i].host2device));
 }

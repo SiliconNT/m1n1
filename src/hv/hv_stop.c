@@ -20,11 +20,16 @@
  *
  * m1n1 failing itself (an exception in EL2, a failed assertion) does not come here: m1n1
  * restarts then, host or not, as upstream has it.
+ *
+ * m1n1 stuck for 10 s in one of its own waits for the console or USB (iodev_stuck() of
+ * src/iodev.c) stops the guest too, host or not: the way to the host is what is stuck. It
+ * calls every core back with hv_stop_cores(), and shows what it found on the screen.
  */
 
 #include "hv.h"
 #include "fb.h"
 #include "iodev.h"
+#include "smp.h"
 #include "uartproxy.h"
 #include "utils.h"
 
@@ -81,9 +86,10 @@ static const char *hv_stop_what(uartproxy_boot_reason_t reason, u32 type)
  * The screen, which the guest has had, is m1n1's console again, and what m1n1 printed last
  * comes back on it: the console keeps the last 8 KB in con_buf (src/iodev.c), also while no
  * console takes them. The reason for stopping is among them: it was printed where the guest
- * was stopped, before this.
+ * was stopped, before this. Also once every core has left the guest (selfboot_enter()), and
+ * when m1n1 is stuck (iodev_stuck()).
  */
-static void hv_stop_show(void)
+void hv_take_screen(void)
 {
     if (!fb_init_unbuffered()) {
         printf("HV: there is no screen to show this on\n");
@@ -110,7 +116,7 @@ static void hv_stop_print(const struct exc_info *ctx)
     printf("HV: the guest has stopped. Hold the power button to turn the machine off.\n");
 }
 
-static void __attribute__((noreturn)) hv_stop_halt(void)
+void hv_stop_halt(void)
 {
     for (;;)
         sysop("wfe");
@@ -138,7 +144,30 @@ void hv_stop_if_no_host(struct exc_info *ctx, uartproxy_boot_reason_t reason, u3
      * would be gone before anyone saw it
      */
     sysop("msr daifset, #0xf");
-    hv_stop_show();
+    hv_take_screen();
     hv_stop_print(ctx);
     hv_stop_halt();
+}
+
+/* Whether the guest has been entered and not every core has left it since (hv_start()) */
+static bool stop_entered;
+
+void hv_stop_entered(bool entered)
+{
+    stop_entered = entered;
+}
+
+/*
+ * Every core into EL2, for m1n1 that is stuck (iodev_stuck()). As _hv_exc_proxy() does before
+ * it tells the host, with the hypervisor lock held. The lock is not let go of again: the cores
+ * wait for it in EL2 from then on, and the guest does not run again.
+ */
+enum hv_cores hv_stop_cores(void)
+{
+    if (!stop_entered)
+        return HV_CORES_NO_GUEST;
+
+    if (hv_lock_owner() != smp_id())
+        hv_lock();
+    return hv_rendezvous_try() ? HV_CORES_IN_EL2 : HV_CORES_MISSING;
 }

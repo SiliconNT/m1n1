@@ -443,7 +443,11 @@ typedef struct {
 
 void spin_init(spinlock_t *lock);
 void spin_lock(spinlock_t *lock);
+bool spin_lock_until(spinlock_t *lock, u64 deadline);
 void spin_unlock(spinlock_t *lock);
+
+void breadcrumb(char c);
+void breadcrumbs_of(int cpu, char buf[9]);
 
 #define mdelay(m) udelay((m) * 1000)
 

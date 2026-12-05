@@ -286,7 +286,7 @@ static int selfboot_enter(struct selfboot_layout *l, enum hv_host host)
 
     /*
      * HV.start(): from here on m1n1 prints to the host only, if there is one, and the screen
-     * is the guest's.
+     * is the guest's, until the guest is left.
      */
     printf("selfboot: entering the firmware at 0x%lx, x0 = 0x%lx\n", l->image_base, l->bootargs);
     for (int i = 0; i < IODEV_USB0; i++)
@@ -294,7 +294,12 @@ static int selfboot_enter(struct selfboot_layout *l, enum hv_host host)
             iodev_set_usage(i, 0);
     fb_shutdown(true);
 
-    hv_start((void *)l->image_base, regs);
+    /*
+     * Once every core is out of the guest, the screen is the console again, for what m1n1 prints
+     * from then on. Not while one is still in it: the screen may still be the guest's.
+     */
+    if (hv_start((void *)l->image_base, regs))
+        hv_take_screen();
     /* Left by the host. Without one the guest is never left: hv_start() did not enter it */
     if (host == HV_HOST_CONNECTED)
         return 0;
