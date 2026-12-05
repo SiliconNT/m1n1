@@ -253,6 +253,8 @@ void hv_lock(void);
 bool hv_try_lock(void);
 void hv_unlock(void);
 void hv_lock_report(void);
+int hv_lock_owner(void);
+u64 hv_lock_wait_began(int cpu);
 
 /* Exceptions */
 void hv_exc_init_cpu(int cpu);
@@ -273,6 +275,7 @@ void hv_wdt_init(void);
 void hv_wdt_start(int cpu);
 void hv_wdt_stop(void);
 void hv_wdt_breadcrumb(char c);
+void hv_wdt_breadcrumbs_of(int cpu, char buf[9]);
 void hv_do_panic(void);
 
 #define hv_panic(fmt, ...)                                                                         \
@@ -306,6 +309,8 @@ bool hv_cpus_ready(void);
 bool hv_cpu_power_init(void);
 void hv_start(void *entry, u64 regs[4]);
 bool hv_start_secondary(int cpu, void *entry, u64 regs[4]);
+u64 hv_cpu_entries(int cpu);
+void hv_report_cpus(void);
 void hv_cpu_off(struct exc_info *ctx);
 void hv_exit_cpu(int cpu);
 void hv_exit_all(void) __attribute__((noreturn));
@@ -315,7 +320,7 @@ void hv_rendezvous(void);
 u64 hv_get_started_cpus(void);
 int hv_lead_cpu(void);
 bool hv_switch_cpu(int cpu);
-void hv_pin_cpu(int cpu);
+bool hv_pin_cpu(int cpu);
 void hv_arm_tick(bool secondary);
 void hv_take_over_tick(void);
 void hv_rearm(void);

@@ -155,6 +155,7 @@ typedef enum {
     P_SELFBOOT_RUN,
     P_HV_AICMAP,
     P_HV_STARTED_CPUS,
+    P_HV_CPU_ENTRIES,
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,

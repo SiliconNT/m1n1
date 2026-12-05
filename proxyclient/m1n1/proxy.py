@@ -678,6 +678,7 @@ class M1N1Proxy(Reloadable):
     P_SELFBOOT_RUN = 0xc15
     P_HV_AICMAP = 0xc16
     P_HV_STARTED_CPUS = 0xc17
+    P_HV_CPU_ENTRIES = 0xc18
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1199,6 +1200,10 @@ class M1N1Proxy(Reloadable):
         """hv_get_started_cpus() of src/hv/hv.c: the CPUs the guest runs on now, a bit for
         each"""
         return self.request(self.P_HV_STARTED_CPUS)
+    def hv_cpu_entries(self, cpu):
+        """hv_cpu_entries() of src/hv/hv.c: how often the CPU has been let into the guest since
+        the hypervisor was set up"""
+        return self.request(self.P_HV_CPU_ENTRIES, cpu)
 
     def fb_init(self):
         return self.request(self.P_FB_INIT)

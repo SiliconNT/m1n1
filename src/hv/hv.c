@@ -32,6 +32,11 @@
  * named and not waited for, so that what was counted still gets printed.
  */
 #define HV_EXIT_TIMEOUT_US 1000000
+/*
+ * How long a core has, from PSCI CPU_ON, to get everything it is to have and set off into the
+ * guest (hv_start_secondary()). As long as m1n1 gives a core it starts (src/smp.c).
+ */
+#define HV_CPU_ON_TIMEOUT_US 100000
 
 void hv_enter_guest(u64 x0, u64 x1, u64 x2, u64 x3, void *entry, u64 spsr);
 void hv_exit_guest(void) __attribute__((noreturn));
@@ -144,6 +149,39 @@ void hv_report(void)
     hv_pmu_report();
     hv_dbg_report();
     hv_xtrack_report();
+}
+
+/*
+ * Where each core is, for when one has not come where it was waited for: CPU_ON timed out
+ * (hv_start_secondary()), the host has stopped the guest (hv_exc.c), or a core did not get back
+ * at the end (hv_start()). Called with the hypervisor lock held.
+ */
+void hv_report_cpus(void)
+{
+    u64 freq = mrs(CNTFRQ_EL0);
+    int owner = hv_lock_owner();
+
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        char crumbs[9];
+        u64 since = hv_lock_wait_began(cpu);
+
+        if (!smp_has_cpu(cpu))
+            continue;
+
+        hv_wdt_breadcrumbs_of(cpu, crumbs);
+        printf("HV: CPU %d: %s, spin table at %ld, in call 0x%lx, breadcrumbs \"%s\", ", cpu,
+               hv_started_cpus[cpu] ? "in the guest" : "not in the guest", smp_call_count(cpu),
+               smp_current_call(cpu), crumbs);
+        if (since)
+            printf("waiting for the lock for %ld us\n", (mrs(CNTPCT_EL0) - since) * 1000000 / freq);
+        else
+            printf("not waiting for the lock\n");
+    }
+
+    if (owner < 0)
+        printf("HV: no CPU has the hypervisor lock\n");
+    else
+        printf("HV: CPU %d has the hypervisor lock\n", owner);
 }
 
 static u64 hv_cpu_state_regs[MAX_CPUS];
@@ -671,6 +709,8 @@ void hv_start(void *entry, u64 regs[4])
 
     if (all_back)
         printf("HV: All CPUs exited\n");
+    else
+        hv_report_cpus();
     hv_report();
     hv_vgic_stop();
     hv_unlock();
@@ -685,8 +725,12 @@ static void hv_init_secondary(struct hv_secondary_info_t *info)
 {
     int cpu = smp_id();
 
+    /* Which step it got to, should it not get through in time (hv_report_cpus()) */
+    hv_wdt_breadcrumb('b');
+
     if (cpu_features->apple_sysregs_unlocked)
         gxf_init();
+    hv_wdt_breadcrumb('g');
 
     msr(VMPIDR_EL2, mrs(MPIDR_EL1));
     msr(VBAR_EL1, _hv_vectors_start);
@@ -699,6 +743,7 @@ static void hv_init_secondary(struct hv_secondary_info_t *info)
     msr(MDSCR_EL1, info->mdscr);
 
     hv_vgic_init_cpu();
+    hv_wdt_breadcrumb('v');
 
     if (cpu_features->apple_sysregs_unlocked) {
         msr(SYS_IMP_APL_AMX_CTL_EL2, info->amx_ctl);
@@ -738,10 +783,12 @@ static void hv_init_secondary(struct hv_secondary_info_t *info)
     msr(VBAR_EL12, 0);
 
     hv_exc_init_cpu(cpu);
+    hv_wdt_breadcrumb('c');
     hv_xtrack_init_cpu(cpu);
     hv_dbg_init_cpu(cpu);
     hv_pmu_init_cpu(cpu);
     hv_write_cntvoff();
+    hv_wdt_breadcrumb('d');
 
     // For M3 and up, CNTHCTL_EL2 must be written after the counter redirection
     sysop("isb");
@@ -749,11 +796,16 @@ static void hv_init_secondary(struct hv_secondary_info_t *info)
 
     if (gxf_enabled())
         gl2_call(hv_set_gxf_vbar, 0, 0, 0, 0);
+    hv_wdt_breadcrumb('k');
 }
 
 static void hv_enter_secondary(void)
 {
     const struct hv_cpu_entry *e = &hv_cpu_entry[smp_id()];
+
+    /* The boot core takes no calls in the guest: the host is not to wait for it there */
+    if (smp_id() == boot_cpu_idx)
+        smp_boot_cpu_away();
 
     hv_arm_tick(smp_id() != hv_lead_cpu());
     hv_stack_mark();
@@ -767,12 +819,27 @@ static void hv_enter_secondary(void)
 }
 
 /*
+ * A core has not got through a step of hv_start_secondary() in time: it is not let into the
+ * guest. Says which step, and where every core is.
+ */
+static bool hv_start_secondary_timed_out(int cpu, const char *step)
+{
+    __atomic_store_n(&hv_started_cpus[cpu], false, __ATOMIC_SEQ_CST);
+    __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(cpu), __ATOMIC_ACQUIRE);
+    printf("HV: CPU %d timed out: it did not %s within %d us\n", cpu, step, HV_CPU_ON_TIMEOUT_US);
+    hv_report_cpus();
+    return false;
+}
+
+/*
  * Let a core that waits in EL2 into the guest, for PSCI CPU_ON and for the host. Called with
  * the hypervisor lock held; the core has everything it is to have when this returns, and is on
- * its way into the guest. Returns false if that core cannot be let in.
+ * its way into the guest. Returns false if that core cannot be let in, or did not get that far
+ * within HV_CPU_ON_TIMEOUT_US.
  */
 bool hv_start_secondary(int cpu, void *entry, u64 regs[4])
 {
+    u64 deadline = timeout_calculate(HV_CPU_ON_TIMEOUT_US);
     struct hv_cpu_entry *e;
 
     /* The guest is being left. This core leaves too, on its way back. */
@@ -807,16 +874,25 @@ bool hv_start_secondary(int cpu, void *entry, u64 regs[4])
     if (hv_sptm_mode == SPTM_EMULATION)
         hv_sprr_init_secondary(cpu);
 
-    mmu_init_secondary(cpu);
-    smp_call4(cpu, hv_init_secondary, (u64)&hv_secondary_info, 0, 0, 0);
-    smp_wait(cpu);
+    if (!mmu_init_secondary(cpu, deadline))
+        return hv_start_secondary_timed_out(cpu, "turn on its MMU");
+    if (!smp_call4_until(cpu, hv_init_secondary, (u64)&hv_secondary_info, 0, 0, 0, deadline) ||
+        !smp_wait_until(cpu, deadline))
+        return hv_start_secondary_timed_out(cpu, "take on the EL2 settings");
 
     hv_should_exit[cpu] = false;
     __atomic_store_n(&hv_started_cpus[cpu], true, __ATOMIC_SEQ_CST);
     __atomic_or_fetch(&hv_cpus_in_guest, BIT(cpu), __ATOMIC_ACQUIRE);
 
-    smp_call0(cpu, hv_enter_secondary);
+    if (!smp_call4_until(cpu, hv_enter_secondary, 0, 0, 0, 0, deadline))
+        return hv_start_secondary_timed_out(cpu, "set off into the guest");
     return true;
+}
+
+/* How often this core has been let into the guest since hv_init() (P_HV_CPU_ENTRIES) */
+u64 hv_cpu_entries(int cpu)
+{
+    return hv_cpu_entry[cpu].count;
 }
 
 /*
@@ -910,9 +986,18 @@ bool hv_switch_cpu(int cpu)
     return true;
 }
 
-void hv_pin_cpu(int cpu)
+/*
+ * Only this core is to run the guest, for the host to step it (P_HV_PIN_CPU), or all of them
+ * again with -1. Returns false, and changes nothing, for a core the guest does not run on: the
+ * others would wait for it for good.
+ */
+bool hv_pin_cpu(int cpu)
 {
+    if (cpu != -1 && (cpu < 0 || cpu >= MAX_CPUS || !hv_started_cpus[cpu]))
+        return false;
+
     hv_pinned_cpu = cpu;
+    return true;
 }
 
 void hv_write_hcr(u64 val)

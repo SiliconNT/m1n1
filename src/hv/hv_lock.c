@@ -30,7 +30,10 @@ static struct {
 
 static struct hv_lock_node nodes[MAX_CPUS];
 
-/* How long each core waited for the lock, since hv_init(). Only touched by its own core. */
+/*
+ * How long each core waited for the lock, since hv_init(). Written only by its own core; the
+ * others read since, hv_lock_wait_began().
+ */
 struct hv_lock_wait {
     u64 takes;
     u64 ticks;   // waiting, in ticks of the system counter
@@ -134,6 +137,21 @@ void hv_unlock(void)
             ;
     }
     __atomic_store_n(&nodes[next - 1].waiting, 0, __ATOMIC_RELEASE);
+}
+
+/* The core that has the lock, -1 if none has it. For the log, from any core. */
+int hv_lock_owner(void)
+{
+    return __atomic_load_n(&big_lock.owner, __ATOMIC_RELAXED);
+}
+
+/*
+ * When this core began to wait for the lock, in ticks of the system counter, 0 if it is not
+ * waiting for it. For the log, from any core.
+ */
+u64 hv_lock_wait_began(int cpu)
+{
+    return __atomic_load_n(&lock_wait[cpu].since, __ATOMIC_RELAXED);
 }
 
 /* What each core waited for the lock, for the log. Called with the lock held. */

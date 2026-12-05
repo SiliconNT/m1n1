@@ -166,14 +166,31 @@ void smp_boot_cpu_wait(bool (*more)(void))
 
     while (more()) {
         target = me->target;
-        if (target)
+        if (target) {
             smp_take_call(me, target);
-        else
+            /* Back from where the call took it (smp_boot_cpu_away()) */
+            if (!me->flag) {
+                me->flag = 1;
+                sysop("dsb sy");
+            }
+        } else {
             sysop("wfe");
+        }
         sysop("isb");
     }
 
     me->flag = 0;
+    sysop("dsb sy");
+}
+
+/*
+ * On the boot CPU, in a call it has taken in smp_boot_cpu_wait(), that takes it where it does not
+ * take calls, such as into the guest of the hypervisor: nothing is called on it until the call
+ * has returned (smp_call4()).
+ */
+void smp_boot_cpu_away(void)
+{
+    spin_table[boot_cpu_idx].flag = 0;
     sysop("dsb sy");
 }
 
@@ -573,14 +590,24 @@ void smp_send_ipi(int cpu)
 
 void smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3)
 {
+    smp_call4_until(cpu, func, arg0, arg1, arg2, arg3, SMP_NO_DEADLINE);
+}
+
+/*
+ * As smp_call4(), but waits for the CPU to take the call only until the system counter is past
+ * deadline (timeout_calculate()). Returns false if it has not taken it by then, or is not there
+ * to take it; the call stays where the CPU finds it.
+ */
+bool smp_call4_until(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3, u64 deadline)
+{
     if (cpu >= MAX_CPUS)
-        return;
+        return false;
 
     struct spin_table *target = &spin_table[cpu];
 
     /* Unless it is in smp_boot_cpu_wait() */
     if (cpu == boot_cpu_idx && !target->flag)
-        return;
+        return false;
 
     u64 flag = target->flag;
     target->args[0] = arg0;
@@ -596,8 +623,12 @@ void smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3)
     else
         smp_send_ipi(cpu);
 
-    while (target->flag == flag)
+    while (target->flag == flag) {
+        if (timeout_expired(deadline))
+            return false;
         sysop("dmb sy");
+    }
+    return true;
 }
 
 u64 smp_wait(int cpu)
@@ -605,12 +636,21 @@ u64 smp_wait(int cpu)
     if (cpu >= MAX_CPUS)
         return 0;
 
+    smp_wait_until(cpu, SMP_NO_DEADLINE);
+    return spin_table[cpu].retval;
+}
+
+/* As smp_wait(), until deadline. Returns false if the CPU is not done with the call by then. */
+bool smp_wait_until(int cpu, u64 deadline)
+{
     struct spin_table *target = &spin_table[cpu];
 
-    while (target->target)
+    while (target->target) {
+        if (timeout_expired(deadline))
+            return false;
         sysop("dmb sy");
-
-    return target->retval;
+    }
+    return true;
 }
 
 void smp_set_wfe_mode(bool new_mode)
@@ -641,6 +681,21 @@ bool smp_is_idle(int cpu)
 
     sysop("dmb sy");
     return !spin_table[cpu].target;
+}
+
+/*
+ * For the log: the count in the CPU's spin table, 1 once it runs m1n1 and one more for each call
+ * it has taken (0: not running m1n1, or the boot CPU not in smp_boot_cpu_wait()), and the
+ * function it has been called to run and is not done with (0: none).
+ */
+u64 smp_call_count(int cpu)
+{
+    return spin_table[cpu].flag;
+}
+
+u64 smp_current_call(int cpu)
+{
+    return spin_table[cpu].target;
 }
 
 /* Whether the device tree has this CPU, running or not */

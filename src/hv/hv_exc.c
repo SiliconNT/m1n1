@@ -75,12 +75,14 @@ static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, 
 
     hv_wdt_suspend();
     /*
-     * Every core is in EL2: what was counted up to here, before the host does anything. It
-     * does not depend on the guest being left in the end without trouble, and the waits that
-     * stopping the guest causes are not in it.
+     * Every core is in EL2: where each is, and what was counted up to here, before the host does
+     * anything. It does not depend on the guest being left in the end without trouble, and the
+     * waits that stopping the guest causes are not in it.
      */
-    if (reason == START_HV && type == HV_USER_INTERRUPT)
+    if (reason == START_HV && type == HV_USER_INTERRUPT) {
+        hv_report_cpus();
         hv_report();
+    }
     int ret = uartproxy_run(&start);
     hv_wdt_resume();
 

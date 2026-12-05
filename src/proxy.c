@@ -323,7 +323,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             mmu_restore(request->args[0]);
             break;
         case P_MMU_INIT_SECONDARY:
-            mmu_init_secondary(request->args[0]);
+            mmu_init_secondary(request->args[0], SMP_NO_DEADLINE);
             break;
 
         case P_XZDEC: {
@@ -531,7 +531,8 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             hv_wdt_start(request->args[0]);
             break;
         case P_HV_START_SECONDARY:
-            hv_start_secondary(request->args[0], (void *)request->args[1], &request->args[2]);
+            reply->retval =
+                hv_start_secondary(request->args[0], (void *)request->args[1], &request->args[2]);
             break;
         case P_HV_SWITCH_CPU:
             reply->retval = hv_switch_cpu(request->args[0]);
@@ -540,7 +541,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             hv_set_time_stealing(request->args[0], request->args[1]);
             break;
         case P_HV_PIN_CPU:
-            hv_pin_cpu(request->args[0]);
+            reply->retval = hv_pin_cpu(request->args[0]);
             break;
         case P_HV_WRITE_HCR:
             hv_write_hcr(request->args[0]);
@@ -573,6 +574,9 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
         case P_HV_STARTED_CPUS:
             reply->retval = hv_get_started_cpus();
+            break;
+        case P_HV_CPU_ENTRIES:
+            reply->retval = hv_cpu_entries(request->args[0]);
             break;
 
         case P_FB_INIT:

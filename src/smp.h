@@ -13,6 +13,7 @@ extern u8 secondary_stacks_el3[MAX_EL3_CPUS][SECONDARY_STACK_SIZE];
 void smp_secondary_entry(void);
 void smp_secondary_prep_el3(void);
 void smp_boot_cpu_wait(bool (*more)(void));
+void smp_boot_cpu_away(void);
 
 int smp_init(void);
 void smp_start_secondaries(void);
@@ -29,8 +30,16 @@ void smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3);
 
 u64 smp_wait(int cpu);
 
+/* A deadline of smp_call4_until() and smp_wait_until() that never comes */
+#define SMP_NO_DEADLINE UINT64_MAX
+
+bool smp_call4_until(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3, u64 deadline);
+bool smp_wait_until(int cpu, u64 deadline);
+
 bool smp_is_alive(int cpu);
 bool smp_is_idle(int cpu);
+u64 smp_call_count(int cpu);
+u64 smp_current_call(int cpu);
 bool smp_has_cpu(int cpu);
 int smp_cpus_beyond(void);
 uint64_t smp_get_mpidr(int cpu);
