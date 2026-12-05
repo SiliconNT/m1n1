@@ -28,8 +28,6 @@
 /* The longest a waiting core may sleep through something it should have woken up for */
 #define HV_WFI_EVENT_PERIOD_US 100
 
-extern spinlock_t bhl;
-
 /* Only touched by the core it belongs to */
 struct hv_wfi_pcpu {
     u64 traps;     // WFI and WFIT of the guest that trapped
@@ -158,7 +156,7 @@ bool hv_handle_wfx(u64 iss)
      * core is back in the guest goes to hv_exc_serr() and the host, as it did when the guest
      * spent its idle time in WFI itself.
      */
-    spin_unlock(&bhl);
+    hv_unlock();
     sysop("msr daifset, 4");
 
     p->waits++;

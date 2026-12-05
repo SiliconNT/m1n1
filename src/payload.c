@@ -343,7 +343,8 @@ int payload_run(void)
                 if (i == boot_cpu_idx)
                     continue;
                 if (smp_is_alive(i)) {
-                    smp_call0(i, do_enable_tso);
+                    bool taken = smp_call0(i, do_enable_tso);
+                    assert(taken);
                     smp_wait(i);
                 }
             }

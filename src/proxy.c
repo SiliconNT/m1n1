@@ -323,7 +323,8 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             mmu_restore(request->args[0]);
             break;
         case P_MMU_INIT_SECONDARY:
-            mmu_init_secondary(request->args[0]);
+            if (!mmu_init_secondary(request->args[0], SMP_NO_DEADLINE))
+                reply->status = S_REFUSED;
             break;
 
         case P_XZDEC: {
@@ -356,13 +357,16 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             smp_stop_secondaries(request->args[0]);
             break;
         case P_SMP_CALL:
-            smp_call4(request->args[0], (void *)request->args[1], request->args[2],
-                      request->args[3], request->args[4], request->args[5]);
+            if (!smp_call4(request->args[0], (void *)request->args[1], request->args[2],
+                           request->args[3], request->args[4], request->args[5]))
+                reply->status = S_REFUSED;
             break;
         case P_SMP_CALL_SYNC:
-            smp_call4(request->args[0], (void *)request->args[1], request->args[2],
-                      request->args[3], request->args[4], request->args[5]);
-            reply->retval = smp_wait(request->args[0]);
+            if (!smp_call4(request->args[0], (void *)request->args[1], request->args[2],
+                           request->args[3], request->args[4], request->args[5]))
+                reply->status = S_REFUSED;
+            else
+                reply->retval = smp_wait(request->args[0]);
             break;
         case P_SMP_WAIT:
             reply->retval = smp_wait(request->args[0]);
@@ -374,22 +378,28 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             reply->retval = smp_is_alive(request->args[0]);
             break;
         case P_SMP_CALL_EL1:
-            smp_call4(request->args[0], el1_call, request->args[1], request->args[2],
-                      request->args[3], request->args[4]);
+            if (!smp_call4(request->args[0], el1_call, request->args[1], request->args[2],
+                           request->args[3], request->args[4]))
+                reply->status = S_REFUSED;
             break;
         case P_SMP_CALL_EL1_SYNC:
-            smp_call4(request->args[0], el1_call, request->args[1], request->args[2],
-                      request->args[3], request->args[4]);
-            reply->retval = smp_wait(request->args[0]);
+            if (!smp_call4(request->args[0], el1_call, request->args[1], request->args[2],
+                           request->args[3], request->args[4]))
+                reply->status = S_REFUSED;
+            else
+                reply->retval = smp_wait(request->args[0]);
             break;
         case P_SMP_CALL_EL0:
-            smp_call4(request->args[0], el0_call, request->args[1], request->args[2],
-                      request->args[3], request->args[4]);
+            if (!smp_call4(request->args[0], el0_call, request->args[1], request->args[2],
+                           request->args[3], request->args[4]))
+                reply->status = S_REFUSED;
             break;
         case P_SMP_CALL_EL0_SYNC:
-            smp_call4(request->args[0], el0_call, request->args[1], request->args[2],
-                      request->args[3], request->args[4]);
-            reply->retval = smp_wait(request->args[0]);
+            if (!smp_call4(request->args[0], el0_call, request->args[1], request->args[2],
+                           request->args[3], request->args[4]))
+                reply->status = S_REFUSED;
+            else
+                reply->retval = smp_wait(request->args[0]);
             break;
         case P_SMP_START_SECONDARY:
             reply->retval = smp_start_secondary(request->args[0]);
@@ -528,10 +538,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
                                          request->args[3]);
             break;
         case P_HV_WDT_START:
-            hv_wdt_start(request->args[0]);
+            reply->retval = hv_wdt_start(request->args[0]);
             break;
         case P_HV_START_SECONDARY:
-            hv_start_secondary(request->args[0], (void *)request->args[1], &request->args[2]);
+            reply->retval =
+                hv_start_secondary(request->args[0], (void *)request->args[1], &request->args[2]);
             break;
         case P_HV_SWITCH_CPU:
             reply->retval = hv_switch_cpu(request->args[0]);
@@ -540,7 +551,7 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             hv_set_time_stealing(request->args[0], request->args[1]);
             break;
         case P_HV_PIN_CPU:
-            hv_pin_cpu(request->args[0]);
+            reply->retval = hv_pin_cpu(request->args[0]);
             break;
         case P_HV_WRITE_HCR:
             hv_write_hcr(request->args[0]);
@@ -573,6 +584,9 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
         case P_HV_STARTED_CPUS:
             reply->retval = hv_get_started_cpus();
+            break;
+        case P_HV_CPU_ENTRY_COUNT:
+            reply->retval = hv_cpu_entry_count(request->args[0]);
             break;
 
         case P_FB_INIT:
