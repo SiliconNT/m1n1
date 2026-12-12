@@ -2,15 +2,10 @@
 
 // #define DEBUG_IODEV
 
-#include <stdarg.h>
-
 #include "iodev.h"
-#include "hv.h"
 #include "memory.h"
 #include "smp.h"
 #include "string.h"
-#include "usb_dwc3.h"
-#include "vsprintf.h"
 
 #ifdef DEBUG_IODEV
 #define dprintf printf
@@ -158,13 +153,13 @@ int in_iodev = 0;
 
 static DECLARE_SPINLOCK(console_lock);
 
-/* The console lock, or iodev_stuck() once IODEV_STUCK_US have gone by without it */
+/* The console lock, with stuck() every STUCK_US that go by without it */
 static void console_lock_take(void)
 {
     breadcrumb('L');
-    if (!spin_lock_until(&console_lock, timeout_calculate(IODEV_STUCK_US)))
-        iodev_stuck("the console lock, which CPU %ld has",
-                    __atomic_load_n(&console_lock.lock, __ATOMIC_RELAXED));
+    while (!spin_lock_until(&console_lock, timeout_calculate(STUCK_US)))
+        stuck("the console lock, which CPU %ld has",
+              __atomic_load_n(&console_lock.lock, __ATOMIC_RELAXED));
     breadcrumb('l');
 }
 
@@ -360,69 +355,31 @@ void iodev_reset_rp(iodev_id_t id)
 }
 
 /*
- * m1n1 has waited IODEV_STUCK_US for what (SiliconNT docs/design/stop-guest.md): every core of
- * the guest is called back to EL2, and the screen shows what was waited for, where each core
- * went last, who has which lock and how the USB controllers m1n1 talks over are. Then this
- * core halts, until the owner holds the power button. If a core does not come back, the screen
- * is still the guest's, and this core halts at once.
+ * m1n1 is stuck (stuck() of src/utils.c), and this core takes the console over: it is this
+ * core's, whoever had it and wherever that core was in it, so that what it kept comes out first.
+ * It is on the screen and the UARTs only from now on: USB may be what is stuck. Returns the core
+ * that had it, -1 if none.
  */
-void iodev_stuck(const char *fmt, ...)
+s64 iodev_console_take_over(void)
 {
-    s64 console_owner = __atomic_load_n(&console_lock.lock, __ATOMIC_RELAXED);
-    bool usb_used[IODEV_MAX] = {false};
-    char what[128];
-    va_list args;
+    s64 owner = __atomic_load_n(&console_lock.lock, __ATOMIC_RELAXED);
 
-    va_start(args, fmt);
-    vsnprintf(what, sizeof(what), fmt, args);
-    va_end(args);
-
-    enum hv_cores cores = hv_stop_cores();
-    /* From here on not even an SError is taken: m1n1 would restart on one (hv_stop.c) */
-    sysop("msr daifset, #0xf");
-    if (cores == HV_CORES_MISSING)
-        hv_stop_halt();
-
-    /*
-     * The console is this core's, whoever had it and wherever that core was in it, so that what
-     * it kept comes on the screen first. It is on the screen and the UARTs only: USB may be what
-     * is stuck. The USB ports m1n1 talks over are reported below; the virtual UART is on one of
-     * them.
-     */
     __atomic_store_n(&console_lock.lock, smp_id(), __ATOMIC_RELAXED);
     console_lock.count = 1;
     in_iodev = 0;
-    for (iodev_id_t id = IODEV_USB_VUART; id < IODEV_MAX; id++) {
-        if (!iodevs[id])
-            continue;
-        usb_used[id] = iodevs[id]->usage != 0;
-        iodevs[id]->usage &= ~USAGE_CONSOLE;
-    }
-    hv_take_screen();
+    for (iodev_id_t id = IODEV_USB_VUART; id < IODEV_MAX; id++)
+        if (iodevs[id])
+            iodevs[id]->usage &= ~USAGE_CONSOLE;
+    return owner;
+}
 
-    /* At most 77 characters to a line: the console of the M4 has 78 columns */
-    printf("m1n1 is stuck: it waited %d s for %s\n", IODEV_STUCK_US / 1000000, what);
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
-        char crumbs[9];
-
-        if (!smp_has_cpu(cpu))
-            continue;
-        breadcrumbs_of(cpu, crumbs);
-        printf("CPU %d: breadcrumbs \"%s\", spin table at %ld, in call 0x%lx\n", cpu, crumbs,
-               smp_call_count(cpu), smp_current_call(cpu));
-    }
-    printf("console lock: CPU %ld\n", console_owner);
+/* The iodev locks some core has, for when m1n1 is stuck */
+void iodev_print_locks(void)
+{
     for (iodev_id_t id = 0; id < IODEV_NUM; id++) {
         s64 owner = iodevs[id] ? __atomic_load_n(&iodevs[id]->lock.lock, __ATOMIC_RELAXED) : -1;
 
         if (owner != -1)
             printf("lock of iodev %d: CPU %ld\n", id, owner);
     }
-    for (iodev_id_t id = IODEV_USB0; id < IODEV_MAX; id++)
-        if (usb_used[id])
-            usb_dwc3_report(iodevs[id]->opaque);
-    if (cores == HV_CORES_IN_EL2)
-        hv_report_cpus();
-
-    hv_stop_halt();
 }

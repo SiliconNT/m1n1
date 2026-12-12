@@ -222,6 +222,32 @@ void breadcrumbs_of(int cpu, char buf[9])
     buf[n] = 0;
 }
 
+/* Set by the hypervisor (hv_init()), which knows what to stop and where to show it */
+static stuck_handler_t stuck_handler;
+
+void stuck_set_handler(stuck_handler_t handler)
+{
+    stuck_handler = handler;
+}
+
+/*
+ * m1n1 has waited STUCK_US for what: the handler does not return. Without one, before the
+ * hypervisor is set up, this returns, and the caller waits on as upstream does.
+ */
+void stuck(const char *fmt, ...)
+{
+    char what[128];
+    va_list args;
+
+    if (!stuck_handler)
+        return;
+
+    va_start(args, fmt);
+    vsnprintf(what, sizeof(what), fmt, args);
+    va_end(args);
+    stuck_handler(what);
+}
+
 void spin_unlock(spinlock_t *lock)
 {
     s64 me = smp_id();

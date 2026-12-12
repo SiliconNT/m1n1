@@ -21,15 +21,14 @@
  * m1n1 failing itself (an exception in EL2, a failed assertion) does not come here: m1n1
  * restarts then, host or not, as upstream has it.
  *
- * m1n1 stuck for 10 s in one of its own waits for the console or USB (iodev_stuck() of
- * src/iodev.c) stops the guest too, host or not: the way to the host is what is stuck. It
- * calls every core back with hv_stop_cores(), and shows what it found on the screen.
+ * m1n1 stuck for 10 s in one of its own waits for the console or USB (hv_stuck() of hv.c)
+ * stops the guest too, host or not: the way to the host is what is stuck. It shows what it
+ * found with hv_take_screen() and halts with hv_stop_halt().
  */
 
 #include "hv.h"
 #include "fb.h"
 #include "iodev.h"
-#include "smp.h"
 #include "uartproxy.h"
 #include "utils.h"
 
@@ -87,7 +86,7 @@ static const char *hv_stop_what(uartproxy_boot_reason_t reason, u32 type)
  * comes back on it: the console keeps the last 8 KB in con_buf (src/iodev.c), also while no
  * console takes them. The reason for stopping is among them: it was printed where the guest
  * was stopped, before this. Also once every core has left the guest (selfboot_enter()), and
- * when m1n1 is stuck (iodev_stuck()).
+ * when m1n1 is stuck (hv_stuck()).
  */
 void hv_take_screen(void)
 {
@@ -147,27 +146,4 @@ void hv_stop_if_no_host(struct exc_info *ctx, uartproxy_boot_reason_t reason, u3
     hv_take_screen();
     hv_stop_print(ctx);
     hv_stop_halt();
-}
-
-/* Whether the guest has been entered and not every core has left it since (hv_start()) */
-static bool stop_entered;
-
-void hv_stop_entered(bool entered)
-{
-    stop_entered = entered;
-}
-
-/*
- * Every core into EL2, for m1n1 that is stuck (iodev_stuck()). As _hv_exc_proxy() does before
- * it tells the host, with the hypervisor lock held. The lock is not let go of again: the cores
- * wait for it in EL2 from then on, and the guest does not run again.
- */
-enum hv_cores hv_stop_cores(void)
-{
-    if (!stop_entered)
-        return HV_CORES_NO_GUEST;
-
-    if (hv_lock_owner() != smp_id())
-        hv_lock();
-    return hv_rendezvous_try() ? HV_CORES_IN_EL2 : HV_CORES_MISSING;
 }

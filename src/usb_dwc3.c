@@ -12,7 +12,6 @@
 #include "usb_dwc3.h"
 #include "adt.h"
 #include "dart.h"
-#include "iodev.h"
 #include "malloc.h"
 #include "memory.h"
 #include "ringbuffer.h"
@@ -1507,8 +1506,8 @@ size_t usb_dwc3_queue(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe, const void *buf, 
     if (sent == count)
         return sent;
 
-    /* The ring is full: USB is to send some of it first, within IODEV_STUCK_US */
-    u64 deadline = timeout_calculate(IODEV_STUCK_US);
+    /* The ring is full: USB is to send some of it first, with stuck() every STUCK_US */
+    u64 deadline = timeout_calculate(STUCK_US);
     u8 ep = dev->pipe[pipe].ep_in;
 
     breadcrumb('Q');
@@ -1518,8 +1517,10 @@ size_t usb_dwc3_queue(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe, const void *buf, 
         if (!dev->pipe[pipe].ready)
             break;
         usb_dwc3_cdc_start_bulk_in_xfer(dev, ep);
-        if (timeout_expired(deadline))
-            iodev_stuck("USB to take what pipe %d of usb-dwc3@%lx sends", pipe, dev->regs);
+        if (timeout_expired(deadline)) {
+            stuck("USB to take what pipe %d of usb-dwc3@%lx sends", pipe, dev->regs);
+            deadline = timeout_calculate(STUCK_US);
+        }
         sent += ringbuffer_write(p + sent, count - sent, device2host);
     }
     breadcrumb('q');
@@ -1597,7 +1598,7 @@ void usb_dwc3_flush(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe)
         return;
 
     u8 ep = dev->pipe[pipe].ep_in;
-    u64 deadline = timeout_calculate(IODEV_STUCK_US);
+    u64 deadline = timeout_calculate(STUCK_US);
 
     breadcrumb('U');
     while (ringbuffer_get_used(device2host) != 0 || dev->endpoints[ep].xfer_in_progress) {
@@ -1605,8 +1606,10 @@ void usb_dwc3_flush(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe)
         /* The host has closed the pipe: nothing more is sent */
         if (!dev->pipe[pipe].ready)
             break;
-        if (timeout_expired(deadline))
-            iodev_stuck("USB to send what pipe %d of usb-dwc3@%lx holds", pipe, dev->regs);
+        if (timeout_expired(deadline)) {
+            stuck("USB to send what pipe %d of usb-dwc3@%lx holds", pipe, dev->regs);
+            deadline = timeout_calculate(STUCK_US);
+        }
     }
     breadcrumb('u');
 }

@@ -243,18 +243,7 @@ enum hv_host {
 void hv_stop_init(enum hv_host host);
 bool hv_has_host(void);
 void hv_stop_if_no_host(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type);
-/*
- * m1n1 stuck in one of its own waits (iodev_stuck()): the cores of the guest are called back to
- * EL2 with hv_stop_cores(), which hv_start() lets know with hv_stop_entered() whether there is a
- * guest. Then the screen is m1n1's again (hv_take_screen()), and the core halts (hv_stop_halt()).
- */
-enum hv_cores {
-    HV_CORES_NO_GUEST, // the guest has not been entered, or every core has left it
-    HV_CORES_IN_EL2,   // every core is in EL2, and this one has the hypervisor lock
-    HV_CORES_MISSING,  // some core did not come back from the guest
-};
-void hv_stop_entered(bool entered);
-enum hv_cores hv_stop_cores(void);
+/* Also for m1n1 that is stuck (hv_stuck() of hv.c) */
 void hv_take_screen(void);
 void hv_stop_halt(void) __attribute__((noreturn));
 /* Restarting and powering off the machine (hv_power.c): they return only if it did not happen */
