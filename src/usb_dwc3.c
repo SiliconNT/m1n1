@@ -421,10 +421,17 @@ static struct ep0_step *usb_dwc3_ep0_log(dwc3_dev_t *dev, enum ep0_step_kind kin
     return step;
 }
 
-/* After an event: endpoint 0 has changed state, and has stopped or started waiting for SETUP */
 static void usb_dwc3_ep0_log_state(dwc3_dev_t *dev)
 {
     usb_dwc3_ep0_log(dev, EP0_STEP_STATE)->state = dev->ep0_state;
+}
+
+/*
+ * After endpoint 0 has changed state: the clock of usb_dwc3_ep0_watch() starts when it stops
+ * waiting for a SETUP packet, and stops when it waits again
+ */
+static void usb_dwc3_ep0_watch_clock(dwc3_dev_t *dev)
+{
     if (dev->ep0_state == USB_DWC3_EP0_STATE_SETUP_HANDLE) {
         dev->ep0_left_setup = 0;
         dev->ep0_log_shown = false;
@@ -1234,8 +1241,10 @@ void usb_dwc3_handle_events(dwc3_dev_t *dev)
         enum ep0_state ep0_state = dev->ep0_state;
 
         usb_dwc3_handle_event(dev, evtbuffer[dev->evt_buffer_offset]);
-        if (dev->ep0_state != ep0_state)
+        if (dev->ep0_state != ep0_state) {
             usb_dwc3_ep0_log_state(dev);
+            usb_dwc3_ep0_watch_clock(dev);
+        }
 
         dev->evt_buffer_offset =
             (dev->evt_buffer_offset + 1) % (DWC3_EVENT_BUFFERS_SIZE / sizeof(union dwc3_event));
