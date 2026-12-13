@@ -242,14 +242,18 @@ bool stuck(const char *fmt, ...)
 {
     char what[128];
     va_list args;
-    s64 none = -1;
+    s64 nobody = -1;
 
     if (!stuck_handler)
         return true;
 
-    if (!__atomic_compare_exchange_n(&stuck_cpu, &none, smp_id(), false, __ATOMIC_ACQ_REL,
-                                     __ATOMIC_ACQUIRE)) {
-        if (none == smp_id())
+    bool first = __atomic_compare_exchange_n(&stuck_cpu, &nobody, smp_id(), false, __ATOMIC_ACQ_REL,
+                                             __ATOMIC_ACQUIRE);
+    if (!first) {
+        /* Set once, never changed again */
+        s64 runner = __atomic_load_n(&stuck_cpu, __ATOMIC_ACQUIRE);
+
+        if (runner == smp_id())
             return false;
         breadcrumb('!');
         sysop("msr daifset, #0xf");
