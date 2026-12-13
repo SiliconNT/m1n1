@@ -456,7 +456,7 @@ void breadcrumbs_of(int cpu, char buf[9]);
 #define STUCK_US (10 * 1000 * 1000)
 typedef void (*stuck_handler_t)(const char *what) __attribute__((noreturn));
 void stuck_set_handler(stuck_handler_t handler);
-void stuck(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+bool stuck(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 #define mdelay(m) udelay((m) * 1000)
 

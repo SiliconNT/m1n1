@@ -41,6 +41,8 @@ void hv_do_panic(void)
         .code = HV_WDT_BARK,
     };
 
+    /* The other cores wait for the lock until the host is done, however long that takes */
+    hv_lock_hold_long();
     uartproxy_run(&start);
 }
 

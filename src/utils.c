@@ -196,7 +196,7 @@ bool spin_lock_until(spinlock_t *lock, u64 deadline)
 
 /*
  * The last 8 breadcrumbs of each core: where it went last, a character for each place, for when
- * it does not come back (hv_report_cpus(), iodev_stuck())
+ * it does not come back (hv_report_cpus(), hv_stuck())
  */
 static volatile u64 breadcrumbs[MAX_CPUS];
 
@@ -224,6 +224,8 @@ void breadcrumbs_of(int cpu, char buf[9])
 
 /* Set by the hypervisor (hv_init()), which knows what to stop and where to show it */
 static stuck_handler_t stuck_handler;
+/* The core the handler runs on, -1 until it runs: it runs once, on one core */
+static s64 stuck_cpu = -1;
 
 void stuck_set_handler(stuck_handler_t handler)
 {
@@ -231,16 +233,29 @@ void stuck_set_handler(stuck_handler_t handler)
 }
 
 /*
- * m1n1 has waited STUCK_US for what: the handler does not return. Without one, before the
- * hypervisor is set up, this returns, and the caller waits on as upstream does.
+ * m1n1 has waited too long for what: the handler does not return. Without one, before the
+ * hypervisor is set up, this returns true, and the caller waits on as upstream does. On the core
+ * the handler already runs on, it returns false: the handler is what waits, and the caller gives
+ * up. Any other core stops where it is, and leaves the controllers to the handler.
  */
-void stuck(const char *fmt, ...)
+bool stuck(const char *fmt, ...)
 {
     char what[128];
     va_list args;
+    s64 none = -1;
 
     if (!stuck_handler)
-        return;
+        return true;
+
+    if (!__atomic_compare_exchange_n(&stuck_cpu, &none, smp_id(), false, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE)) {
+        if (none == smp_id())
+            return false;
+        breadcrumb('!');
+        sysop("msr daifset, #0xf");
+        for (;;)
+            sysop("wfe");
+    }
 
     va_start(args, fmt);
     vsnprintf(what, sizeof(what), fmt, args);

@@ -376,44 +376,47 @@ bool hv_cpus_ready(void)
 }
 
 /*
- * Every core of the guest into EL2, with the hypervisor lock held, as _hv_exc_proxy() has them
- * before it tells the host. The lock is not let go of again: the cores wait for it in EL2 from
- * then on, and the guest does not run again. False if some core did not come back.
+ * Every core of the guest into EL2, as _hv_exc_proxy() has them before it tells the host. The
+ * hypervisor lock is taken first, unless this core has it or is queued for it already, but not
+ * waited for longer than STUCK_US: the core that has it may be what is stuck. It is not let go
+ * of again: the cores wait for it in EL2 from then on, and the guest does not run again. False
+ * if some core did not come back.
  */
 static bool hv_stop_guest_cores(void)
 {
-    if (hv_lock_owner() != smp_id())
-        hv_lock();
+    if (!hv_lock_held_or_queued())
+        hv_lock_until(timeout_calculate(STUCK_US));
     return hv_rendezvous_try();
 }
 
 /*
- * m1n1 has waited 10 s for what (stuck() of src/utils.c; SiliconNT docs/design/stop-guest.md):
- * every core of the guest is called back to EL2, and the screen shows what was waited for, where
- * each core went last, who has which lock, and how the USB ports m1n1 talks over are. Then this
- * core halts, until the owner holds the power button. If a core does not come back, the screen
- * is still the guest's, and this core halts at once.
+ * m1n1 has waited too long for what (stuck() of src/utils.c; SiliconNT
+ * docs/design/stop-guest.md): every core of the guest is called back to EL2, and the screen shows
+ * what was waited for, where each core went last, who has which lock, and how the USB ports m1n1
+ * talks over are. If a core does not come back, the screen is still the guest's, and is left to
+ * it. The same is sent to the host over USB. Then this core halts, until the owner holds the
+ * power button.
  */
 static void __attribute__((noreturn)) hv_stuck(const char *what)
 {
     bool guest = hv_guest_entered;
     bool usb_used[IODEV_MAX] = {false};
 
-    if (guest && !hv_stop_guest_cores()) {
-        sysop("msr daifset, #0xf");
-        hv_stop_halt();
-    }
+    /* The cores waiting for the lock wait on: the guest is stopped on purpose */
+    hv_lock_hold_long();
+    bool all_back = !guest || hv_stop_guest_cores();
     /* From here on not even an SError is taken: m1n1 would restart on one (hv_stop.c) */
     sysop("msr daifset, #0xf");
 
     /* The virtual UART is on one of these */
     for (iodev_id_t id = IODEV_USB0; id < IODEV_MAX; id++)
         usb_used[id] = iodev_get_usage(id) != 0;
-    s64 console_owner = iodev_console_take_over();
-    hv_take_screen();
+    struct iodev_taken taken = iodev_console_take_over();
+    if (all_back)
+        hv_take_screen();
 
     /* At most 77 characters to a line: the console of the M4 has 78 columns */
-    printf("m1n1 is stuck: it waited %d s for %s\n", STUCK_US / 1000000, what);
+    printf("m1n1 is stuck waiting for %s\n", what);
     for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
         char crumbs[9];
 
@@ -423,13 +426,24 @@ static void __attribute__((noreturn)) hv_stuck(const char *what)
         printf("CPU %d: breadcrumbs \"%s\", spin table at %ld, in call 0x%lx\n", cpu, crumbs,
                smp_call_count(cpu), smp_current_call(cpu));
     }
-    printf("console lock: CPU %ld\n", console_owner);
+    printf("console lock: CPU %ld\n", taken.console_owner);
     iodev_print_locks();
     for (iodev_id_t id = IODEV_USB0; id < IODEV_MAX; id++)
         if (usb_used[id])
             usb_dwc3_report(iodev_get_opaque(id));
     if (guest)
         hv_report_cpus();
+    if (!all_back)
+        printf("HV: CPUs still in the guest: 0x%lx\n",
+               __atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE));
+
+    /*
+     * This core handles the events of the USB controllers now, and sends what their rings hold
+     * and the scene. Each wait for USB gives up after STUCK_US: stuck() returns false here.
+     */
+    iodev_usb_take_over(&taken);
+    iodev_console_write(NULL, 0);
+    iodev_console_flush();
 
     hv_stop_halt();
 }

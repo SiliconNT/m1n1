@@ -253,8 +253,11 @@ void hv_power_off(void);
 /* The big hypervisor lock (hv_lock.c) */
 void hv_lock_init(void);
 void hv_lock(void);
+bool hv_lock_until(u64 deadline);
 bool hv_try_lock(void);
 void hv_unlock(void);
+void hv_lock_hold_long(void);
+bool hv_lock_held_or_queued(void);
 void hv_lock_report(void);
 int hv_lock_owner(void);
 u64 hv_lock_wait_began(int cpu);

@@ -21,9 +21,10 @@
  * m1n1 failing itself (an exception in EL2, a failed assertion) does not come here: m1n1
  * restarts then, host or not, as upstream has it.
  *
- * m1n1 stuck for 10 s in one of its own waits for the console or USB (hv_stuck() of hv.c)
- * stops the guest too, host or not: the way to the host is what is stuck. It shows what it
- * found with hv_take_screen() and halts with hv_stop_halt().
+ * m1n1 stuck for 10 s in one of its own waits for the console or USB, or for 20 s waiting for
+ * the hypervisor lock (hv_stuck() of hv.c), stops the guest too, host or not: the way to the
+ * host may be what is stuck. It shows what it found with hv_take_screen(), sends it over USB as
+ * well, and halts with hv_stop_halt().
  */
 
 #include "hv.h"
@@ -126,6 +127,8 @@ void hv_stop_if_no_host(struct exc_info *ctx, uartproxy_boot_reason_t reason, u3
     if (hv_has_host())
         return;
 
+    /* The other cores wait for the lock from now on: the guest is stopped on purpose */
+    hv_lock_hold_long();
     printf("HV: %s\n", hv_stop_what(reason, type));
     printf("HV: there is no host: the guest does not run again\n");
     /*

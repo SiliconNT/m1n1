@@ -83,6 +83,8 @@ static void _hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, 
         hv_report_cpus();
         hv_report();
     }
+    /* The other cores wait for the lock until the host is done, however long that takes */
+    hv_lock_hold_long();
     int ret = uartproxy_run(&start);
     hv_wdt_resume();
 

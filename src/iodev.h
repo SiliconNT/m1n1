@@ -60,7 +60,15 @@ void iodev_console_write(const void *buf, size_t length);
 void iodev_console_kick(void);
 void iodev_console_flush(void);
 
-s64 iodev_console_take_over(void);
+/* What iodev_console_take_over() took, for iodev_usb_take_over() */
+struct iodev_taken {
+    s64 console_owner; // the core that had the console lock, -1 if none
+    u32 usb_consoles;  // the USB iodevs that were consoles, a bit for each
+    size_t scene;      // where in the console buffer what is printed from then on begins
+};
+
+struct iodev_taken iodev_console_take_over(void);
+void iodev_usb_take_over(const struct iodev_taken *taken);
 void iodev_print_locks(void);
 
 iodev_usage_t iodev_get_usage(iodev_id_t id);

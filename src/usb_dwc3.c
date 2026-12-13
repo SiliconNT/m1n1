@@ -1515,7 +1515,10 @@ size_t usb_dwc3_queue(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe, const void *buf, 
     if (sent == count)
         return sent;
 
-    /* The ring is full: USB is to send some of it first, with stuck() every STUCK_US */
+    /*
+     * The ring is full: USB is to send some of it first, with stuck() every STUCK_US. The rest
+     * is dropped when stuck() gives up.
+     */
     u64 deadline = timeout_calculate(STUCK_US);
     u8 ep = dev->pipe[pipe].ep_in;
 
@@ -1527,7 +1530,8 @@ size_t usb_dwc3_queue(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe, const void *buf, 
             break;
         usb_dwc3_cdc_start_bulk_in_xfer(dev, ep);
         if (timeout_expired(deadline)) {
-            stuck("USB to take what pipe %d of usb-dwc3@%lx sends", pipe, dev->regs);
+            if (!stuck("USB to take what pipe %d of usb-dwc3@%lx sends", pipe, dev->regs))
+                break;
             deadline = timeout_calculate(STUCK_US);
         }
         sent += ringbuffer_write(p + sent, count - sent, device2host);
@@ -1616,7 +1620,8 @@ void usb_dwc3_flush(dwc3_dev_t *dev, cdc_acm_pipe_id_t pipe)
         if (!dev->pipe[pipe].ready)
             break;
         if (timeout_expired(deadline)) {
-            stuck("USB to send what pipe %d of usb-dwc3@%lx holds", pipe, dev->regs);
+            if (!stuck("USB to send what pipe %d of usb-dwc3@%lx holds", pipe, dev->regs))
+                break;
             deadline = timeout_calculate(STUCK_US);
         }
     }
