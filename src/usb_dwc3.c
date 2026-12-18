@@ -859,8 +859,7 @@ static void usb_dwc3_ep0_handle_standard_endpoint(dwc3_dev_t *dev,
                 case USB_FEATURE_ENDPOINT_HALT:
                     usb_debug_printf("Host cleared EP 0x%x stall\n", setup->feature.wEndpoint);
                     usb_dwc3_ep_set_stall(dev, ep_to_num(setup->feature.wEndpoint), 0);
-                    usb_dwc3_start_status_phase(dev, USB_LEP_CTRL_IN);
-                    dev->ep0_state = USB_DWC3_EP0_STATE_DATA_SEND_STATUS_DONE;
+                    dev->ep0_state = USB_DWC3_EP0_STATE_DATA_SEND_STATUS;
                     break;
                 default:
                     usb_dwc3_ep_set_stall(dev, 0, 1);
@@ -920,8 +919,7 @@ static void usb_dwc3_ep0_handle_class(dwc3_dev_t *dev, const union usb_setup_pac
                 dev->pipe[pipe].ready = false;
                 usb_debug_printf("ACM device closed\n");
             }
-            usb_dwc3_start_status_phase(dev, USB_LEP_CTRL_IN);
-            dev->ep0_state = USB_DWC3_EP0_STATE_DATA_SEND_STATUS_DONE;
+            dev->ep0_state = USB_DWC3_EP0_STATE_DATA_SEND_STATUS;
             break;
 
         case USB_REQUEST_CDC_SET_LINE_CODING:
