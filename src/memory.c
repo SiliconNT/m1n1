@@ -476,6 +476,28 @@ static void mmu_remap_smp_shared(void)
     mmu_add_mapping(base | REGION_RX_EL1, base, size, MAIR_IDX_DEVICE_nGnRnE, PERM_RW_EL0);
 }
 
+/*
+ * The memory that iBoot leaves read-only for the cores other than the boot core (CTRR), on the
+ * machines that have it (apple_sysregs_unlocked is false, as for kboot.c and
+ * hv_pt_check_ctrr()): a core it is read-only for must not reach it through a block mapping
+ * (see mmu_map()), and it is above the m1n1 base, where mmu_map() uses blocks. Every block that
+ * covers some of it becomes a table of pages with the same attributes.
+ */
+static void mmu_map_ctrr_small(void)
+{
+    if (cpu_features->apple_sysregs_unlocked)
+        return;
+
+    u64 lower = mrs(SYS_IMP_APL_CTRR_C_LWR_EL1), upper = mrs(SYS_IMP_APL_CTRR_C_UPR_EL1);
+    if (!lower && !upper)
+        return;
+
+    printf("MMU: Mapping 0x%lx..0x%lx (CTRR) as pages\n", lower, upper);
+    for (u64 addr = ALIGN_DOWN(lower, BIT(VADDR_L2_OFFSET_BITS)); addr <= upper;
+         addr += BIT(VADDR_L2_OFFSET_BITS))
+        mmu_pt_get_l3(addr);
+}
+
 static void mmu_add_default_mappings(void)
 {
     ram_base = ALIGN_DOWN(cur_boot_args.phys_base, BIT(32));
@@ -507,6 +529,11 @@ static void mmu_add_default_mappings(void)
      * Make guard page at the end of the main stack
      */
     mmu_rm_mapping((u64)_stack_top, PAGE_SIZE);
+
+    /*
+     * Keep the CTRR region of the secondary cores out of block mappings
+     */
+    mmu_map_ctrr_small();
 
     /*
      * Create mapping for RAM from 0x88_0000_0000,
