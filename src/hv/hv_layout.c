@@ -13,6 +13,9 @@
  *
  * Which SPI of that GIC each line of AIC is, is read from the device tree too: hv_aicmap().
  * hv_vgic.c forwards the lines by it, and the firmware is handed the same table.
+ *
+ * Which MPIDR each core has is not in the device tree. The firmware is handed what the cores
+ * have read themselves: hv_cpumap().
  */
 
 #include "hv.h"
@@ -265,4 +268,23 @@ int hv_aicmap(struct hv_aicmap *map)
                "lines of this AIC\n",
                left_out);
     return 2 * sizeof(u32) + count * sizeof(u32);
+}
+
+/* ---- MPIDRs of the cores ---- */
+
+int hv_cpumap(struct hv_cpumap *map)
+{
+    map->version = HV_CPUMAP_VERSION;
+    map->count = 0;
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        map->mpidr[cpu] = smp_get_mpidr(cpu);
+        if (smp_has_cpu(cpu))
+            map->count = cpu + 1;
+    }
+
+    printf("HV: MPIDRs of CPUs 0 .. %u:", map->count - 1);
+    for (u32 cpu = 0; cpu < map->count; cpu++)
+        printf(" 0x%x", map->mpidr[cpu]);
+    printf("\n");
+    return 2 * sizeof(u32) + map->count * sizeof(u32);
 }

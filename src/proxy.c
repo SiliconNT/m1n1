@@ -588,6 +588,9 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_HV_CPU_ENTRY_COUNT:
             reply->retval = hv_cpu_entry_count(request->args[0]);
             break;
+        case P_HV_CPUMAP:
+            reply->retval = hv_cpumap((struct hv_cpumap *)request->args[0]);
+            break;
 
         case P_FB_INIT:
             fb_init(request->args[0]);

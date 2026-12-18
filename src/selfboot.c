@@ -21,6 +21,7 @@
 #define SPARE_ENTRY "MemoryMapReserved-"
 #define RAMDISK     "RAMDisk"
 #define AICTOGIC    "AICToGIC"
+#define COREMPIDR   "CoreMPIDR"
 
 /* Without base + size, which need not fit in 64 bits */
 static bool overlaps(u64 base, u64 size, u64 start, u64 end)
@@ -44,10 +45,10 @@ int selfboot_layout_init(struct selfboot_layout *l, u64 phys_base, const struct 
     l->image_base = ALIGN_UP(l->adt_base + l->adt_size, SELFBOOT_IMAGE_ALIGN);
 
     if (l->mem_top < SELFBOOT_UEFI_REGION || l->phys_base > l->mem_top - SELFBOOT_UEFI_REGION ||
-        l->image_base + SELFBOOT_BOOTARGS_SIZE + SELFBOOT_AICMAP_SIZE >
+        l->image_base + SELFBOOT_BOOTARGS_SIZE + SELFBOOT_AICMAP_SIZE + SELFBOOT_CPUMAP_SIZE >
             l->mem_top - SELFBOOT_UEFI_REGION) {
         printf("selfboot: guest RAM 0x%lx .. 0x%lx has no room for the device tree, the "
-               "boot arguments, the table and the firmware's work area\n",
+               "boot arguments, the tables and the firmware's work area\n",
                l->phys_base, l->mem_top);
         return -1;
     }
@@ -97,7 +98,8 @@ u64 selfboot_m1n1_heap(u64 mem_size)
 
 u64 selfboot_image_room(const struct selfboot_layout *l)
 {
-    return l->uefi_base - l->image_base - SELFBOOT_BOOTARGS_SIZE - SELFBOOT_AICMAP_SIZE;
+    return l->uefi_base - l->image_base - SELFBOOT_BOOTARGS_SIZE - SELFBOOT_AICMAP_SIZE -
+           SELFBOOT_CPUMAP_SIZE;
 }
 
 int selfboot_layout_image(struct selfboot_layout *l, u64 size)
@@ -111,7 +113,8 @@ int selfboot_layout_image(struct selfboot_layout *l, u64 size)
     l->image_size = size;
     l->bootargs = l->image_base + ALIGN_UP(size, SELFBOOT_PAGE);
     l->aicmap = l->bootargs + SELFBOOT_BOOTARGS_SIZE;
-    l->disk_base = ALIGN_UP(l->aicmap + SELFBOOT_AICMAP_SIZE, SELFBOOT_DISK_ALIGN);
+    l->cpumap = l->aicmap + SELFBOOT_AICMAP_SIZE;
+    l->disk_base = ALIGN_UP(l->cpumap + SELFBOOT_CPUMAP_SIZE, SELFBOOT_DISK_ALIGN);
     return 0;
 }
 
@@ -290,6 +293,12 @@ int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l)
     if (add_range(dest, node, RAMDISK, l->disk_base, l->disk_size) < 0)
         return -1;
     return add_range(dest, node, AICTOGIC, l->aicmap, l->aicmap_size);
+}
+
+/* The node is there: selfboot_adt() has looked it up before */
+int selfboot_adt_cpumap(void *dest, const struct selfboot_layout *l)
+{
+    return add_range(dest, adt_path_offset(adt, MEMORY_MAP), COREMPIDR, l->cpumap, l->cpumap_size);
 }
 
 int selfboot_adt_unname(void *dest, const char *path)

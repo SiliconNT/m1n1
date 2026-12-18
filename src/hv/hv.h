@@ -6,6 +6,7 @@
 #include "exception.h"
 #include "hv_xinsn.h"
 #include "iodev.h"
+#include "smp.h"
 #include "types.h"
 #include "uartproxy.h"
 
@@ -124,6 +125,24 @@ struct hv_aicmap {
  * no AIC, or more lines than a guest has SPIs, with how many there are.
  */
 int hv_aicmap(struct hv_aicmap *map);
+/*
+ * The MPIDR of each core: the k-th is the low 24 bits of MPIDR_EL1 as the core whose "cpu-id"
+ * in the device tree is k has read it itself (smp_get_mpidr()), 0 if there is no such core. The
+ * count is the highest "cpu-id" + 1.
+ * Only the firmware is handed this table, version 1: the version, the count, the MPIDRs, each
+ * 32 bits (SiliconNT docs/design/firmware.md, "核心的 MPIDR 表").
+ */
+#define HV_CPUMAP_VERSION 1
+struct hv_cpumap {
+    u32 version;
+    u32 count;
+    u32 mpidr[MAX_CPUS];
+};
+/*
+ * Writes the table to map and returns its size in bytes. For after hv_init(), which has every
+ * core come into EL2: a core that has not run m1n1 has no MPIDR here.
+ */
+int hv_cpumap(struct hv_cpumap *map);
 
 /* AIC events through tracing the MMIO event address */
 bool hv_trace_irq(u32 type, u32 num, u32 count, u32 flags);

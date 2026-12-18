@@ -24,6 +24,7 @@ m1n1 occupies is not part of the memory the boot arguments describe:
     next 2 MB boundary    the firmware image, entered at its first byte
     after the image       Apple boot arguments, one 16 KB page
     next page             the table of AIC lines and SPIs, one 16 KB page
+    next page             the table of the MPIDRs of the cores, one 16 KB page
     next 2 MB boundary    the boot disk image, with --disk
     ...
     mem_top - 128 MB      the firmware's own work area: stack, hand-off blocks, DXE core
@@ -48,6 +49,13 @@ of src/hv/hv_layout.c), from its own device tree, with the same code it writes i
 it loads the firmware itself; the hypervisor forwards the lines by the same table. The
 firmware finds the address and the size in bytes in the entry AICToGIC of
 /chosen/memory-map.
+
+The table of the MPIDRs of the cores: the version (1), the count, then the MPIDRs, each 32
+bits; the k-th is the low 24 bits of MPIDR_EL1 of the core whose "cpu-id" in the device tree
+is k. The device tree does not have them. Each core reads its own when it starts to run m1n1,
+so m1n1 writes the table (P_HV_CPUMAP, hv_cpumap() of src/hv/hv_layout.c) after the hypervisor
+has had every core come into EL2. The firmware finds it by the entry CoreMPIDR of
+/chosen/memory-map, and does not go on without it.
 
 Before anything is written to the target, the script checks that these ranges fit in guest
 RAM, that the framebuffer lies outside it, that nothing iBoot listed in
@@ -213,6 +221,8 @@ BOOTARGS_SIZE = PAGE
 # The table of AIC lines and SPIs: SELFBOOT_AICMAP_SIZE in src/selfboot.h
 AICMAP_SIZE = PAGE
 AICMAP_VERSION = 1
+# The table of the MPIDRs of the cores: SELFBOOT_CPUMAP_SIZE in src/selfboot.h
+CPUMAP_SIZE = PAGE
 
 # The boot disk starts on a 2 MB boundary like the image. The firmware's pages are 4 KB,
 # and it is to reserve exactly the pages the disk lies in.
@@ -345,7 +355,8 @@ class Layout:
         self.image_size = image_len
         self.bootargs = self.image_base + align(image_len)
         self.aicmap = self.bootargs + BOOTARGS_SIZE
-        self.end = self.aicmap + AICMAP_SIZE
+        self.cpumap = self.aicmap + AICMAP_SIZE
+        self.end = self.cpumap + CPUMAP_SIZE
         self.disk_base = align_up(self.end, DISK_ALIGN)
         self.disk_size = disk_len
         # top_of_kernel_data in the boot arguments: where what was put here ends
@@ -356,10 +367,11 @@ class Layout:
             ("firmware image", self.image_base, self.image_size),
             ("boot arguments", self.bootargs, BOOTARGS_SIZE),
             ("AIC to GIC table", self.aicmap, AICMAP_SIZE),
+            ("core MPIDR table", self.cpumap, CPUMAP_SIZE),
             ("firmware work area", self.uefi_base, UEFI_REGION_SIZE),
         ]
         if disk_len:
-            self.used.insert(4, ("boot disk", self.disk_base, self.disk_size))
+            self.used.insert(5, ("boot disk", self.disk_base, self.disk_size))
 
 layout = Layout(u, len(image), len(disk) if disk is not None else 0)
 problems = []
@@ -372,7 +384,7 @@ for name, base, size in layout.used:
     if base < layout.phys_base or base + size > layout.mem_top:
         problems.append(f"{name} does not fit in guest RAM")
 if layout.end > layout.uefi_base:
-    problems.append("the image, the boot arguments and the table reach into the firmware "
+    problems.append("the image, the boot arguments and the tables reach into the firmware "
                     "work area")
 elif layout.disk_size and layout.disk_base + layout.disk_size > layout.uefi_base:
     problems.append("the boot disk reaches into the firmware work area: there is room for "
@@ -1089,6 +1101,8 @@ def load_firmware(hv, image, disk, layout):
     memory_map.DeviceTree = (layout.adt_base, layout.adt_size)
     memory_map.BootArgs = (layout.bootargs, BOOTARGS_SIZE)
     memory_map.AICToGIC = (layout.aicmap, write_aicmap(layout.aicmap))
+    # hv.init() has had every core come into EL2
+    memory_map.CoreMPIDR = (layout.cpumap, p.hv_cpumap(layout.cpumap))
     if disk is not None:
         load_disk(disk, layout.disk_base)
         # The size in bytes, not rounded: it is the size of the disk
