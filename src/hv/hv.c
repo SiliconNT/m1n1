@@ -13,6 +13,7 @@
 #include "smp.h"
 #include "string.h"
 #include "usb.h"
+#include "usb_dwc3.h"
 #include "utils.h"
 
 #define HV_TICK_RATE      1000
@@ -54,6 +55,8 @@ bool hv_genter_trap_enabled = false;
 
 static bool hv_has_ecv;
 static bool hv_leaving; // every core is to leave the guest, and the hypervisor ends
+/* The guest has been entered, and not every core has left it since (hv_start()) */
+static bool hv_guest_entered;
 static bool hv_should_exit[MAX_CPUS];
 bool hv_started_cpus[MAX_CPUS];
 u64 hv_cpus_in_guest;
@@ -168,7 +171,7 @@ void hv_report_cpus(void)
         if (!smp_has_cpu(cpu))
             continue;
 
-        hv_wdt_breadcrumbs_of(cpu, crumbs);
+        breadcrumbs_of(cpu, crumbs);
         printf("HV: CPU %d: %s, spin table at %ld, in call 0x%lx, breadcrumbs \"%s\", ", cpu,
                hv_started_cpus[cpu] ? "in the guest" : "not in the guest", smp_call_count(cpu),
                smp_current_call(cpu), crumbs);
@@ -372,9 +375,83 @@ bool hv_cpus_ready(void)
     return ready;
 }
 
+/*
+ * Every core of the guest into EL2, as _hv_exc_proxy() has them before it tells the host. The
+ * hypervisor lock is taken first, unless this core has it or is queued for it already, but not
+ * waited for longer than STUCK_US: the core that has it may be what is stuck. It is not let go
+ * of again: the cores wait for it in EL2 from then on, and the guest does not run again. False
+ * if some core did not come back.
+ */
+static bool hv_stop_guest_cores(void)
+{
+    if (!hv_lock_held_or_queued())
+        hv_lock_until(timeout_calculate(STUCK_US));
+    return hv_rendezvous_try();
+}
+
+/*
+ * m1n1 has waited too long for what (stuck() of src/utils.c; SiliconNT
+ * docs/design/stop-guest.md): every core of the guest is called back to EL2, and the screen shows
+ * what was waited for, where each core went last, who has which lock, and how the USB ports m1n1
+ * talks over are. If a core does not come back, the screen is still the guest's, and is left to
+ * it. The same is sent to the host over USB. Then this core halts, until the owner holds the
+ * power button.
+ */
+static void __attribute__((noreturn)) hv_stuck(const char *what)
+{
+    bool guest = hv_guest_entered;
+    bool usb_used[IODEV_MAX] = {false};
+
+    /* The cores waiting for the lock wait on: the guest is stopped on purpose */
+    hv_lock_hold_long();
+    bool all_back = !guest || hv_stop_guest_cores();
+    /* From here on not even an SError is taken: m1n1 would restart on one (hv_stop.c) */
+    sysop("msr daifset, #0xf");
+
+    /* The virtual UART is on one of these */
+    for (iodev_id_t id = IODEV_USB0; id < IODEV_MAX; id++)
+        usb_used[id] = iodev_get_usage(id) != 0;
+    struct iodev_taken taken = iodev_console_take_over();
+    if (all_back)
+        hv_take_screen();
+
+    /* At most 77 characters to a line: the console of the M4 has 78 columns */
+    printf("m1n1 is stuck waiting for %s\n", what);
+    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+        char crumbs[9];
+
+        if (!smp_has_cpu(cpu))
+            continue;
+        breadcrumbs_of(cpu, crumbs);
+        printf("CPU %d: breadcrumbs \"%s\", spin table at %ld, in call 0x%lx\n", cpu, crumbs,
+               smp_call_count(cpu), smp_current_call(cpu));
+    }
+    printf("console lock: CPU %ld\n", taken.console_owner);
+    iodev_print_locks();
+    for (iodev_id_t id = IODEV_USB0; id < IODEV_MAX; id++)
+        if (usb_used[id])
+            usb_dwc3_report(iodev_get_opaque(id));
+    if (guest)
+        hv_report_cpus();
+    if (!all_back)
+        printf("HV: CPUs still in the guest: 0x%lx\n",
+               __atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE));
+
+    /*
+     * This core handles the events of the USB controllers now, and sends what their rings hold
+     * and the scene. Each wait for USB gives up after STUCK_US: stuck() returns false here.
+     */
+    iodev_usb_take_over(&taken);
+    iodev_console_write(NULL, 0);
+    iodev_console_flush();
+
+    hv_stop_halt();
+}
+
 void hv_init(enum hv_host host)
 {
     hv_stop_init(host);
+    stuck_set_handler(hv_stuck);
     pcie_shutdown();
     // Make sure we wake up DCP if we put it to sleep, just quiesce it to match ADT
     if (display_is_external && display_start_dcp() >= 0)
@@ -576,49 +653,53 @@ static bool hv_boot_cpu_waits(void)
     return true;
 }
 
-void hv_start(void *entry, u64 regs[4])
+/*
+ * Runs the guest until it is left. Returns whether every core has left it by then: true too
+ * when it was not entered.
+ */
+bool hv_start(void *entry, u64 regs[4])
 {
     if (boot_cpu_idx == -1) {
         printf("Boot CPU has not been found, can't start hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_cpus_ready()) {
         printf("HV: the guest would not have all its CPUs; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_vgic_ranges_free()) {
         printf("HV: the guest would not find its GIC; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     /* hv_init() has said why: no table of AIC lines and SPIs, or the GIC could not be mapped */
     if (!hv_vgic_ready()) {
         printf("HV: the guest would have no GIC; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_cpu_power_init()) {
         printf("HV: CPU power protection hooks failed; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_amcc_init()) {
         printf("HV: AMCC interrupt hook failed; can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     if (!hv_cpu_state_setup_hook()) {
         printf("CPU state hook setup failed, can't start the hypervisor\n");
-        return;
+        return true;
     }
 
     /* Both loaders have made every mapping by now: one check for the two */
     if (hv_pt_check_ctrr() < 0) {
         printf("HV: the guest has memory the other cores cannot write; can't start the "
                "hypervisor\n");
-        return;
+        return true;
     }
 
     /*
@@ -670,6 +751,7 @@ void hv_start(void *entry, u64 regs[4])
     hv_pinned_cpu = -1;
     hv_want_cpu = -1;
     hv_cpus_in_guest = BIT(smp_id());
+    hv_guest_entered = true;
 
     hv_write_cntvoff();
     hv_vgic_start();
@@ -708,13 +790,16 @@ void hv_start(void *entry, u64 regs[4])
         }
     }
 
-    if (all_back)
+    if (all_back) {
         printf("HV: All CPUs exited\n");
-    else
+        hv_guest_entered = false;
+    } else {
         hv_report_cpus();
+    }
     hv_report();
     hv_vgic_stop();
     hv_unlock();
+    return all_back;
 }
 
 /*
@@ -942,12 +1027,13 @@ void hv_exit_all(void)
     hv_leave_guest();
 }
 
-void hv_rendezvous(void)
+/* Every core out of the guest into EL2. False if some are still in it after a while. */
+bool hv_rendezvous_try(void)
 {
     int timeout = 1000000;
 
     if (!__atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE))
-        return;
+        return true;
 
     /* IPI all CPUs. This might result in spurious IPIs to the guest... */
     for (int i = 0; i < MAX_CPUS; i++) {
@@ -958,11 +1044,16 @@ void hv_rendezvous(void)
 
     while (timeout--) {
         if (!__atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE))
-            return;
+            return true;
     }
+    return false;
+}
 
-    hv_panic("HV: Failed to rendezvous, missing CPUs: 0x%lx (current: %d)\n",
-             __atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE), smp_id());
+void hv_rendezvous(void)
+{
+    if (!hv_rendezvous_try())
+        hv_panic("HV: Failed to rendezvous, missing CPUs: 0x%lx (current: %d)\n",
+                 __atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE), smp_id());
 }
 
 bool hv_switch_cpu(int cpu)

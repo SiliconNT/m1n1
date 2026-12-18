@@ -20,6 +20,11 @@
  *
  * m1n1 failing itself (an exception in EL2, a failed assertion) does not come here: m1n1
  * restarts then, host or not, as upstream has it.
+ *
+ * m1n1 stuck for 10 s in one of its own waits for the console or USB, or for 20 s waiting for
+ * the hypervisor lock (hv_stuck() of hv.c), stops the guest too, host or not: the way to the
+ * host may be what is stuck. It shows what it found with hv_take_screen(), sends it over USB as
+ * well, and halts with hv_stop_halt().
  */
 
 #include "hv.h"
@@ -81,9 +86,10 @@ static const char *hv_stop_what(uartproxy_boot_reason_t reason, u32 type)
  * The screen, which the guest has had, is m1n1's console again, and what m1n1 printed last
  * comes back on it: the console keeps the last 8 KB in con_buf (src/iodev.c), also while no
  * console takes them. The reason for stopping is among them: it was printed where the guest
- * was stopped, before this.
+ * was stopped, before this. Also once every core has left the guest (selfboot_enter()), and
+ * when m1n1 is stuck (hv_stuck()).
  */
-static void hv_stop_show(void)
+void hv_take_screen(void)
 {
     if (!fb_init_unbuffered()) {
         printf("HV: there is no screen to show this on\n");
@@ -110,7 +116,7 @@ static void hv_stop_print(const struct exc_info *ctx)
     printf("HV: the guest has stopped. Hold the power button to turn the machine off.\n");
 }
 
-static void __attribute__((noreturn)) hv_stop_halt(void)
+void hv_stop_halt(void)
 {
     for (;;)
         sysop("wfe");
@@ -121,6 +127,8 @@ void hv_stop_if_no_host(struct exc_info *ctx, uartproxy_boot_reason_t reason, u3
     if (hv_has_host())
         return;
 
+    /* The other cores wait for the lock from now on: the guest is stopped on purpose */
+    hv_lock_hold_long();
     printf("HV: %s\n", hv_stop_what(reason, type));
     printf("HV: there is no host: the guest does not run again\n");
     /*
@@ -138,7 +146,7 @@ void hv_stop_if_no_host(struct exc_info *ctx, uartproxy_boot_reason_t reason, u3
      * would be gone before anyone saw it
      */
     sysop("msr daifset, #0xf");
-    hv_stop_show();
+    hv_take_screen();
     hv_stop_print(ctx);
     hv_stop_halt();
 }

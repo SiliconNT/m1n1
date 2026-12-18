@@ -443,7 +443,20 @@ typedef struct {
 
 void spin_init(spinlock_t *lock);
 void spin_lock(spinlock_t *lock);
+bool spin_lock_until(spinlock_t *lock, u64 deadline);
 void spin_unlock(spinlock_t *lock);
+
+void breadcrumb(char c);
+void breadcrumbs_of(int cpu, char buf[9]);
+
+/*
+ * How long m1n1 waits for the console lock, for room in a USB send ring and for USB to send what
+ * it has, before it calls stuck()
+ */
+#define STUCK_US (10 * 1000 * 1000)
+typedef void (*stuck_handler_t)(const char *what) __attribute__((noreturn));
+void stuck_set_handler(stuck_handler_t handler);
+bool stuck(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 #define mdelay(m) udelay((m) * 1000)
 
