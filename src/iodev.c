@@ -4,6 +4,7 @@
 
 #include "iodev.h"
 #include "memory.h"
+#include "smp.h"
 #include "string.h"
 
 #ifdef DEBUG_IODEV
@@ -152,6 +153,16 @@ int in_iodev = 0;
 
 static DECLARE_SPINLOCK(console_lock);
 
+/* The console lock, with stuck() every STUCK_US that go by without it */
+static void console_lock_take(void)
+{
+    breadcrumb('L');
+    while (!spin_lock_until(&console_lock, timeout_calculate(STUCK_US)))
+        stuck("the console lock, which CPU %ld has",
+              __atomic_load_n(&console_lock.lock, __ATOMIC_RELAXED));
+    breadcrumb('l');
+}
+
 static void _iodev_console_write_helper(iodev_id_t iod, char prefix, const void *buf, size_t length)
 {
     if (!length)
@@ -174,11 +185,16 @@ void iodev_console_write(const void *buf, size_t length)
     }
 
     if (do_lock)
-        spin_lock(&console_lock);
+        console_lock_take();
 
+    /*
+     * From within a console write or handling events: the screen too, for what USB prints of
+     * itself when it is stuck (usb_dwc3_handle_events())
+     */
     if (in_iodev) {
         _iodev_console_write_helper(IODEV_UART, '+', buf, length);
         _iodev_console_write_helper(IODEV_DOCKCHANNEL_UART, '+', buf, length);
+        _iodev_console_write_helper(IODEV_FB, '+', buf, length);
 
         if (do_lock)
             spin_unlock(&console_lock);
@@ -263,7 +279,7 @@ void iodev_handle_events(iodev_id_t id)
     bool do_lock = mmu_active();
 
     if (do_lock)
-        spin_lock(&console_lock);
+        console_lock_take();
 
     if (in_iodev) {
         if (do_lock)
@@ -336,4 +352,63 @@ void iodev_reset_rp(iodev_id_t id)
 {
     if (id < IODEV_MAX)
         con_rp[id] = 0;
+}
+
+/* A lock some other core may have is this core's from now on, wherever that core is */
+static void iodev_lock_take_over(spinlock_t *lock)
+{
+    __atomic_store_n(&lock->lock, smp_id(), __ATOMIC_RELAXED);
+    lock->count = 1;
+}
+
+/*
+ * m1n1 is stuck (stuck() of src/utils.c), and this core takes the console over: it is this
+ * core's, whoever had it and wherever that core was in it, so that what it kept comes out first.
+ * It is on the screen and the UARTs only from now on: USB may be what is stuck. What is printed
+ * from now on is the scene, which iodev_usb_take_over() sends over USB as well.
+ */
+struct iodev_taken iodev_console_take_over(void)
+{
+    struct iodev_taken taken = {
+        .console_owner = __atomic_load_n(&console_lock.lock, __ATOMIC_RELAXED),
+        .scene = con_wp,
+    };
+
+    iodev_lock_take_over(&console_lock);
+    in_iodev = 0;
+    for (iodev_id_t id = IODEV_USB_VUART; id < IODEV_MAX; id++) {
+        if (!iodevs[id] || !(iodevs[id]->usage & USAGE_CONSOLE))
+            continue;
+        iodevs[id]->usage &= ~USAGE_CONSOLE;
+        taken.usb_consoles |= BIT(id);
+    }
+    return taken;
+}
+
+/*
+ * The scene is printed: the USB ports that were consoles are again, and this core's, whoever
+ * had them, and send what they hold and the scene from the next console write on. Two cores may
+ * then handle the events of one controller and write one ring, if the core that had it is still
+ * in USB code: what reaches the host may be garbled then. The screen has the scene already.
+ */
+void iodev_usb_take_over(const struct iodev_taken *taken)
+{
+    for (iodev_id_t id = IODEV_USB_VUART; id < IODEV_MAX; id++) {
+        if (!(taken->usb_consoles & BIT(id)))
+            continue;
+        iodev_lock_take_over(&iodevs[id]->lock);
+        iodevs[id]->usage |= USAGE_CONSOLE;
+        con_rp[id] = taken->scene;
+    }
+}
+
+/* The iodev locks some core has, for when m1n1 is stuck */
+void iodev_print_locks(void)
+{
+    for (iodev_id_t id = 0; id < IODEV_NUM; id++) {
+        s64 owner = iodevs[id] ? __atomic_load_n(&iodevs[id]->lock.lock, __ATOMIC_RELAXED) : -1;
+
+        if (owner != -1)
+            printf("lock of iodev %d: CPU %ld\n", id, owner);
+    }
 }

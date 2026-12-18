@@ -169,6 +169,104 @@ void spin_lock(spinlock_t *lock)
     lock->count++;
 }
 
+/*
+ * spin_lock(), but false once the system counter is past deadline without the lock. It does not
+ * sleep in WFE as spin_lock() does: with no event to wake it, it would not see the deadline pass.
+ */
+bool spin_lock_until(spinlock_t *lock, u64 deadline)
+{
+    s64 me = smp_id();
+    if (__atomic_load_n(&lock->lock, __ATOMIC_ACQUIRE) == me) {
+        lock->count++;
+        return true;
+    }
+
+    for (;;) {
+        s64 none = -1;
+        if (__atomic_compare_exchange_n(&lock->lock, &none, me, false, __ATOMIC_ACQUIRE,
+                                        __ATOMIC_RELAXED))
+            break;
+        if (timeout_expired(deadline))
+            return false;
+    }
+
+    lock->count++;
+    return true;
+}
+
+/*
+ * The last 8 breadcrumbs of each core: where it went last, a character for each place, for when
+ * it does not come back (hv_report_cpus(), hv_stuck())
+ */
+static volatile u64 breadcrumbs[MAX_CPUS];
+
+void breadcrumb(char c)
+{
+    int cpu = smp_id();
+
+    breadcrumbs[cpu] = (breadcrumbs[cpu] << 8) | (u8)c;
+    sysop("dmb ish");
+}
+
+/* The last 8 breadcrumbs of a core, the oldest first, as a string */
+void breadcrumbs_of(int cpu, char buf[9])
+{
+    u64 tmp = breadcrumbs[cpu];
+    int n = 0;
+
+    for (int i = 56; i >= 0; i -= 8) {
+        char c = (tmp >> i) & 0xff;
+        if (c)
+            buf[n++] = c;
+    }
+    buf[n] = 0;
+}
+
+/* Set by the hypervisor (hv_init()), which knows what to stop and where to show it */
+static stuck_handler_t stuck_handler;
+/* The core the handler runs on, -1 until it runs: it runs once, on one core */
+static s64 stuck_cpu = -1;
+
+void stuck_set_handler(stuck_handler_t handler)
+{
+    stuck_handler = handler;
+}
+
+/*
+ * m1n1 has waited too long for what: the handler does not return. Without one, before the
+ * hypervisor is set up, this returns true, and the caller waits on as upstream does. On the core
+ * the handler already runs on, it returns false: the handler is what waits, and the caller gives
+ * up. Any other core stops where it is, and leaves the controllers to the handler.
+ */
+bool stuck(const char *fmt, ...)
+{
+    char what[128];
+    va_list args;
+    s64 nobody = -1;
+
+    if (!stuck_handler)
+        return true;
+
+    bool first = __atomic_compare_exchange_n(&stuck_cpu, &nobody, smp_id(), false, __ATOMIC_ACQ_REL,
+                                             __ATOMIC_ACQUIRE);
+    if (!first) {
+        /* Set once, never changed again */
+        s64 runner = __atomic_load_n(&stuck_cpu, __ATOMIC_ACQUIRE);
+
+        if (runner == smp_id())
+            return false;
+        breadcrumb('!');
+        sysop("msr daifset, #0xf");
+        for (;;)
+            sysop("wfe");
+    }
+
+    va_start(args, fmt);
+    vsnprintf(what, sizeof(what), fmt, args);
+    va_end(args);
+    stuck_handler(what);
+}
+
 void spin_unlock(spinlock_t *lock)
 {
     s64 me = smp_id();

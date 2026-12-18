@@ -243,6 +243,9 @@ enum hv_host {
 void hv_stop_init(enum hv_host host);
 bool hv_has_host(void);
 void hv_stop_if_no_host(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type);
+/* Also for m1n1 that is stuck (hv_stuck() of hv.c) */
+void hv_take_screen(void);
+void hv_stop_halt(void) __attribute__((noreturn));
 /* Restarting and powering off the machine (hv_power.c): they return only if it did not happen */
 void hv_power_reset(void);
 void hv_power_off(void);
@@ -250,8 +253,11 @@ void hv_power_off(void);
 /* The big hypervisor lock (hv_lock.c) */
 void hv_lock_init(void);
 void hv_lock(void);
+bool hv_lock_until(u64 deadline);
 bool hv_try_lock(void);
 void hv_unlock(void);
+void hv_lock_hold_long(void);
+bool hv_lock_held_or_queued(void);
 void hv_lock_report(void);
 int hv_lock_owner(void);
 u64 hv_lock_wait_began(int cpu);
@@ -275,7 +281,6 @@ void hv_wdt_init(void);
 bool hv_wdt_start(int cpu);
 void hv_wdt_stop(void);
 void hv_wdt_breadcrumb(char c);
-void hv_wdt_breadcrumbs_of(int cpu, char buf[9]);
 void hv_do_panic(void);
 
 #define hv_panic(fmt, ...)                                                                         \
@@ -307,7 +312,7 @@ void hv_disable_genter_trap(void);
 void hv_init(enum hv_host host);
 bool hv_cpus_ready(void);
 bool hv_cpu_power_init(void);
-void hv_start(void *entry, u64 regs[4]);
+bool hv_start(void *entry, u64 regs[4]);
 bool hv_start_secondary(int cpu, void *entry, u64 regs[4]);
 u64 hv_cpu_entry_count(int cpu);
 void hv_report_cpus(void);
@@ -317,6 +322,7 @@ void hv_exit_all(void) __attribute__((noreturn));
 void hv_leave_guest(void) __attribute__((noreturn));
 bool hv_is_leaving(void);
 void hv_rendezvous(void);
+bool hv_rendezvous_try(void);
 u64 hv_get_started_cpus(void);
 int hv_lead_cpu(void);
 bool hv_switch_cpu(int cpu);

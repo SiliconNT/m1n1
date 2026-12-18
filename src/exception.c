@@ -252,6 +252,8 @@ void exc_sync(u64 *regs)
     bool in_gl = in_gl12();
     bool el3 = in_el3();
 
+    breadcrumb('Y');
+
     u64 spsr = in_gl ? mrs(SYS_IMP_APL_SPSR_GL1) : (el3 ? mrs(SPSR_EL3) : mrs(SPSR_EL1));
     u64 esr = in_gl ? mrs(SYS_IMP_APL_ESR_GL1) : (el3 ? mrs(ESR_EL3) : mrs(ESR_EL1));
     u64 elr = in_gl ? mrs(SYS_IMP_APL_ELR_GL1) : (el3 ? mrs(ELR_EL3) : mrs(ELR_EL1));
@@ -462,6 +464,7 @@ void exc_fiq(u64 *regs)
 
 void exc_serr(u64 *regs)
 {
+    breadcrumb('Z');
     if (!(exc_guard & GUARD_SILENT))
         printf("Exception: SError\n");
 
