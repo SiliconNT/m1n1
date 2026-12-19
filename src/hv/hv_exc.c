@@ -287,6 +287,8 @@ static bool hv_handle_msr_unlocked(struct exc_info *ctx, u64 iss)
 
     regs[31] = 0;
 
+    hv_stat_class(HV_STAT_SYSREG);
+
     /* Don't handle any TLB maintenance here if we're running in emulated SPRR mode */
     u64 crn = FIELD_GET(ESR_ISS_MSR_CRn, reg);
     if (!is_read && FIELD_GET(ESR_ISS_MSR_OP0, reg) == 1 &&
@@ -295,8 +297,10 @@ static bool hv_handle_msr_unlocked(struct exc_info *ctx, u64 iss)
         return false;
 
     /* The breakpoint and watchpoint registers and OSLSR_EL1, which MDCR_EL2 traps */
-    if (hv_dbg_handle_msr(ctx, iss))
+    if (hv_dbg_handle_msr(ctx, iss)) {
+        hv_stat_class(HV_STAT_DBG);
         return true;
+    }
 
     switch (reg) {
         SYSREG_PASS(SYS_TPIDR2_EL0);
@@ -413,6 +417,7 @@ static bool hv_handle_msr_unlocked(struct exc_info *ctx, u64 iss)
         case SYSREG_ISS(SYS_ICC_SGI1R_EL1):
             if (is_read)
                 return false;
+            hv_stat_class(HV_STAT_SGI);
             hv_vgic_send_sgi(regs[rt]);
             return true;
 
@@ -640,6 +645,7 @@ static void hv_dump_serror(struct exc_info *ctx)
 bool hv_exc_sync(struct exc_info *ctx)
 {
     hv_wdt_breadcrumb('S');
+    hv_stat_class(HV_STAT_OTHER);
     hv_get_context(ctx);
     bool handled = false;
     u32 ec = FIELD_GET(ESR_EC, ctx->esr);
@@ -697,6 +703,7 @@ bool hv_exc_sync(struct exc_info *ctx)
         case ESR_EC_IABORT_LOWER:
             hv_wdt_breadcrumb('X');
             /* The guest fetches the same instruction again */
+            hv_stat_class(HV_STAT_XTRACK_SCAN);
             handled = protect_elr = hv_xtrack_iabort(ctx);
             break;
         case ESR_EC_MSR:
@@ -727,6 +734,7 @@ bool hv_exc_sync(struct exc_info *ctx)
             break;
         case ESR_EC_WFI:
             hv_wdt_breadcrumb('W');
+            hv_stat_class(HV_STAT_WFI);
             handled = hv_handle_wfx(FIELD_GET(ESR_ISS, ctx->esr));
             break;
         case ESR_EC_HVC:
@@ -735,14 +743,16 @@ bool hv_exc_sync(struct exc_info *ctx)
              * A guest that is not macOS under the SPTM emulation gets PSCI, and the PMUv3
              * registers through the hvcs that hv_pmu.c puts into its code; nothing else
              */
-            if (hv_sptm_mode == SPTM_NONE && (FIELD_GET(ESR_ISS, ctx->esr) & BIT(15)) &&
-                hv_pt_xtrack_on())
-                handled = hv_pmu_hvc(ctx, FIELD_GET(ESR_ISS, ctx->esr)) ||
-                          hv_psci_hvc(ctx, FIELD_GET(ESR_ISS, ctx->esr));
-            else if (hv_sptm_mode == SPTM_NONE)
-                handled = hv_psci_hvc(ctx, FIELD_GET(ESR_ISS, ctx->esr));
-            else
+            if (hv_sptm_mode != SPTM_NONE) {
                 handled = hv_hvc_dispatch(ctx, FIELD_GET(ESR_ISS, ctx->esr));
+            } else if ((FIELD_GET(ESR_ISS, ctx->esr) & BIT(15)) && hv_pt_xtrack_on() &&
+                       hv_pmu_hvc(ctx, FIELD_GET(ESR_ISS, ctx->esr))) {
+                hv_stat_class(HV_STAT_PMU);
+                handled = true;
+            } else {
+                hv_stat_class(HV_STAT_PSCI);
+                handled = hv_psci_hvc(ctx, FIELD_GET(ESR_ISS, ctx->esr));
+            }
             protect_elr = true; // HVC alread leaves ELR past the instruction
             break;
     }
@@ -777,6 +787,7 @@ bool hv_exc_sync(struct exc_info *ctx)
 void hv_exc_irq(struct exc_info *ctx)
 {
     hv_wdt_breadcrumb('I');
+    hv_stat_class(HV_STAT_IRQ);
     hv_get_context(ctx);
     hv_exc_entry();
     /* With HCR_EL2.IMO set every physical IRQ lands here; the guest only sees list registers */
@@ -796,6 +807,7 @@ void hv_exc_fiq(struct exc_info *ctx)
 {
     bool tick = false;
 
+    hv_stat_class(HV_STAT_FIQ_FAST);
     hv_maybe_exit();
 
     if (mrs(CNTP_CTL_EL0) == (CNTx_CTL_ISTATUS | CNTx_CTL_ENABLE)) {
@@ -812,6 +824,7 @@ void hv_exc_fiq(struct exc_info *ctx)
 
     // Slow (single threaded) path
     hv_wdt_breadcrumb('F');
+    hv_stat_class(HV_STAT_FIQ_SLOW);
     hv_get_context(ctx);
     hv_exc_entry();
 
@@ -869,6 +882,7 @@ void hv_exc_fiq(struct exc_info *ctx)
 void hv_exc_serr(struct exc_info *ctx)
 {
     hv_wdt_breadcrumb('E');
+    hv_stat_class(HV_STAT_SERROR);
     hv_get_context(ctx);
     hv_exc_entry();
     hv_dump_serror(ctx);

@@ -141,6 +141,7 @@ struct hv_vgic_pcpu {
     u64 maintenance;
     u64 forwarded;    // AIC events whose SPI was made pending
     u64 handed_on;    // ...and that another core was called into EL2 for: the SPI goes there
+    u64 on_target;    // ...and that came in on the core the SPI goes to
     u64 late;         // ...of a line of the table that the guest had just disabled
     u64 unmapped;     // ...that masking should have kept away (VGIC_UNMAPPED_LIMIT)
     u64 spurious;     // IRQs with neither an AIC event nor a maintenance interrupt
@@ -148,6 +149,8 @@ struct hv_vgic_pcpu {
     u64 retracted;    // interrupts taken back out of a list register
     u64 swapped;      // ...to make room for one of a higher priority
     u64 sgi_writes;   // writes to ICC_SGI1R_EL1 by the guest on this core
+    u64 reg_reads;    // reads of the Distributor and the Redistributors on this core
+    u64 reg_writes;   // ...and writes
     u64 sgi_deferred; // returns to the guest with SGIs left waiting for a list register
     u64 spi_deferred; // ...and with SPIs left waiting
     u64 inits;        // hv_vgic_init_cpu() on this core
@@ -370,7 +373,8 @@ static void vgic_init_global(void)
         p->injected = p->maintenance = p->unmapped = p->spurious = p->retracted = 0;
         p->forwarded = p->late = p->spurious_run = 0;
         p->sgi_writes = p->sgi_deferred = p->spi_deferred = 0;
-        p->swapped = p->handed_on = 0;
+        p->swapped = p->handed_on = p->on_target = 0;
+        p->reg_reads = p->reg_writes = 0;
         p->inits = p->off_active = 0;
     }
 
@@ -1032,6 +1036,8 @@ static enum vgic_event vgic_line_event(u32 event)
     /* How often a device interrupt costs an IPI as well (SiliconNT docs/findings/0100) */
     if (elsewhere)
         VGIC_PERCPU(handed_on)++;
+    else if (vgic_spi_target(HV_AICMAP_FIRST_SPI + k) == smp_id())
+        VGIC_PERCPU(on_target)++;
     return VGIC_EVENT_FORWARDED;
 }
 
@@ -1373,6 +1379,12 @@ static bool vgic_mmio(int frame, u32 off, u64 *val, bool write, int width)
 {
     u32 bytes = 1 << width;
 
+    hv_stat_class(HV_STAT_GIC);
+    if (write)
+        VGIC_PERCPU(reg_writes)++;
+    else
+        VGIC_PERCPU(reg_reads)++;
+
     if (width > 3 || (off & (bytes - 1))) {
         if (!write)
             for (u32 i = 0; i < (bytes + 7) / 8; i++)
@@ -1444,10 +1456,12 @@ void hv_vgic_report(void)
         printf("HV: vGIC: CPU %d: %ld ICC_SGI1R_EL1 writes, %ld injected, %ld maintenance IRQs, "
                "%ld taken back (%ld for one of a higher priority), %ld returns with SGIs waiting, "
                "%ld with SPIs waiting, SGIs still pending 0x%x, AIC events: %ld forwarded, %ld "
-               "late, %ld stray; %ld IRQs with neither; %ld forwarded to another core\n",
+               "late, %ld stray; %ld IRQs with neither; %ld forwarded to another core, %ld came "
+               "in on the core they go to; GIC registers: %ld reads, %ld writes\n",
                cpu, p->sgi_writes, p->injected, p->maintenance, p->retracted, p->swapped,
                p->sgi_deferred, p->spi_deferred, __atomic_load_n(&p->sgi_pending, __ATOMIC_SEQ_CST),
-               p->forwarded, p->late, p->unmapped, p->spurious, p->handed_on);
+               p->forwarded, p->late, p->unmapped, p->spurious, p->handed_on, p->on_target,
+               p->reg_reads, p->reg_writes);
     }
 
     if (vgic_aic_config_saved) {

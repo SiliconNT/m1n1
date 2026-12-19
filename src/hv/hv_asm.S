@@ -5,6 +5,20 @@
 
 #define gexit .long 0x00201400
 
+/*
+ * With a host, the system counter as the core comes into EL2 and as it goes back, for
+ * hv_stat.c. Without one, no counter is read. The registers of the guest are on the stack
+ * here: x0 and x30 are free.
+ */
+.macro hv_stat_leave
+    adrp x0, hv_stat_on
+    ldrb w0, [x0, :lo12:hv_stat_on]
+    cbz w0, 1f
+    mrs x0, cntpct_el0
+    bl hv_stat_leave
+1:
+.endm
+
 .align 11
 .globl _hv_vectors_start
 _hv_vectors_start:
@@ -76,6 +90,14 @@ _hv_entry:
     stp x2, x3, [sp, #-16]!
     stp x0, x1, [sp, #-16]!
 
+    adrp x0, hv_stat_on
+    ldrb w0, [x0, :lo12:hv_stat_on]
+    cbz w0, 1f
+    mrs x0, cntpct_el0
+    mov x19, x30
+    bl hv_stat_enter
+    mov x30, x19
+1:
     dsb sy
     isb
 
@@ -85,6 +107,7 @@ _hv_entry:
 .globl _hv_return
 .type _hv_return, @function
 _hv_return:
+    hv_stat_leave
     ldp x0, x1, [sp], #16
     ldp x2, x3, [sp], #16
     ldp x4, x5, [sp], #16
@@ -109,6 +132,7 @@ _hv_return:
 .globl _hv_gexit
 .type _hv_gexit, @function
 _hv_gexit:
+    hv_stat_leave
     ldp x0, x1, [sp], #16
     ldp x2, x3, [sp], #16
     ldp x4, x5, [sp], #16

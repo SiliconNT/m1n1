@@ -1607,6 +1607,7 @@ bool hv_handle_dabort(struct exc_info *ctx)
      * it and may only be executed (hv_xtrack.c)
      */
     if (IS_HW(pte)) {
+        hv_stat_class(is_write ? HV_STAT_XTRACK_WRITE : HV_STAT_XTRACK_READ);
         switch (hv_xtrack_dabort(ctx, ipa, is_write)) {
             case HV_XTRACK_RETRY:
                 // The page is what the instruction needs now: execute it once more

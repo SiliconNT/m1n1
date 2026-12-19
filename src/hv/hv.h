@@ -286,6 +286,39 @@ void hv_lock_report(void);
 int hv_lock_owner(void);
 u64 hv_lock_wait_began(int cpu);
 
+/*
+ * What the traps cost, by class (hv_stat.c). Counted only with a host: hv_stat_on. A handler
+ * says which class the trap it is in belongs to; the last one to say so counts.
+ */
+enum hv_stat_class {
+    HV_STAT_NONE, // the core is in EL2, and not for a trap
+    HV_STAT_WFI,
+    HV_STAT_SGI,          // a write to ICC_SGI1R_EL1
+    HV_STAT_DBG,          // the debug registers of hv_dbg.c
+    HV_STAT_SYSREG,       // any other system register
+    HV_STAT_GIC,          // a register of the Distributor or of a Redistributor
+    HV_STAT_XTRACK_READ,  // a read of a page of code (hv_xtrack.c)
+    HV_STAT_XTRACK_WRITE, // a store into one
+    HV_STAT_XTRACK_SCAN,  // the first instruction fetched from one
+    HV_STAT_PSCI,
+    HV_STAT_PMU, // the hvcs of hv_pmu.c
+    HV_STAT_IRQ,
+    HV_STAT_FIQ_FAST, // a FIQ that needed neither the lock nor the host
+    HV_STAT_FIQ_SLOW,
+    HV_STAT_SERROR,
+    HV_STAT_OTHER,
+    HV_STAT_CLASSES,
+};
+extern bool hv_stat_on;
+void hv_stat_init(void);
+void hv_stat_enter(u64 now);
+void hv_stat_leave(u64 now);
+void hv_stat_class(enum hv_stat_class class);
+void hv_stat_away(u64 ticks);
+void hv_stat_locked(void);
+void hv_stat_unlocked(void);
+void hv_stat_report(void);
+
 /* Exceptions */
 void hv_exc_init(void);
 void hv_exc_init_cpu(int cpu);

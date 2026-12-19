@@ -138,6 +138,7 @@ HV_OBJECTS := $(patsubst %,hv/%, \
 	hv_power.o \
 	hv_psci.o \
 	hv_sprr.o \
+	hv_stat.o \
 	hv_stop.o \
 	hv_vgic.o \
 	hv_virtio.o \

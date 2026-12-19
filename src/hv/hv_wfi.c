@@ -177,6 +177,7 @@ bool hv_handle_wfx(u64 iss)
     p->ticks += ticks;
     if (ticks > p->longest)
         p->longest = ticks;
+    hv_stat_away(ticks);
 
     sent = __atomic_exchange_n(&wfi_ipi_sent[cpu], 0, __ATOMIC_SEQ_CST);
     if (sent) {
@@ -215,5 +216,10 @@ void hv_wfi_report(void)
                p->longest * 1000000 / freq, p->ipi_waits,
                p->ipi_waits ? p->ipi_ticks * 1000000 / freq / p->ipi_waits : 0,
                p->ipi_late * 1000000 / freq);
+        /* The same table as hv_stat_report(): the time waited is not in its time in EL2 */
+        if (hv_stat_on)
+            printf("HV: stat: CPU %d, WFI: %ld WFEs in %ld waits, %ld ms waited; the IPI of the "
+                   "vGIC ended a wait %ld us late at most\n",
+                   cpu, p->wfes, p->waits, p->ticks * 1000 / freq, p->ipi_late * 1000000 / freq);
     }
 }

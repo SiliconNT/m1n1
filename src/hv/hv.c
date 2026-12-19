@@ -186,6 +186,7 @@ void hv_report(void)
     hv_pmu_report();
     hv_dbg_report();
     hv_xtrack_report();
+    hv_stat_report();
 }
 
 /*
@@ -574,6 +575,7 @@ void hv_init(enum hv_host host)
     }
 
     hv_lock_init();
+    hv_stat_init();
     memset(hv_stack_marked, 0, smp_max_cpus * sizeof(*hv_stack_marked));
     // After CNTHCTL_EL2 has been set up above: this adds the event stream
     hv_wfi_init();
@@ -813,6 +815,8 @@ bool hv_start(void *entry, u64 regs[4])
     hv_vgic_start();
     hv_stack_mark();
     hv_enter_guest(regs[0], regs[1], regs[2], regs[3], entry, mrs(DAIF) | SPSR_M_EL1H);
+    /* Out of the guest through hv_exit_guest(), from a trap that hv_stat.c saw begin */
+    hv_stat_class(HV_STAT_NONE);
 
     /*
      * The guest has turned this core off, or it is all over. In the first case this goes on when
@@ -954,6 +958,7 @@ static void hv_enter_secondary(void)
      */
     hv_vgic_deliver();
     hv_enter_guest(e->regs[0], e->regs[1], e->regs[2], e->regs[3], e->entry, HV_CPU_ON_SPSR);
+    hv_stat_class(HV_STAT_NONE);
 }
 
 /* A core has not got through a step of hv_start_secondary() in time: which, and where all are */

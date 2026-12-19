@@ -132,6 +132,7 @@ static void hv_lock_got(int cpu)
     if (ticks > w->longest)
         w->longest = ticks;
     w->since = 0;
+    hv_stat_locked();
 }
 
 /* Take the lock, with stuck() every HV_LOCK_STUCK_US that go by without it */
@@ -191,6 +192,7 @@ bool hv_try_lock(void)
                                      __ATOMIC_RELAXED))
         return false;
     __atomic_store_n(&big_lock.owner, cpu, __ATOMIC_RELAXED);
+    hv_stat_locked();
     return true;
 }
 
@@ -200,6 +202,7 @@ void hv_unlock(void)
     struct hv_lock_node *me = &nodes[cpu];
 
     assert(__atomic_load_n(&big_lock.owner, __ATOMIC_RELAXED) == cpu);
+    hv_stat_unlocked();
     __atomic_store_n(&held_long, false, __ATOMIC_RELAXED);
     __atomic_store_n(&big_lock.owner, -1, __ATOMIC_RELAXED);
 
