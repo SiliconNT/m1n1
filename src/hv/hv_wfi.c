@@ -22,6 +22,7 @@
 
 #include "hv.h"
 #include "cpu_regs.h"
+#include "malloc.h"
 #include "smp.h"
 #include "utils.h"
 
@@ -42,13 +43,14 @@ struct hv_wfi_pcpu {
     u64 ipi_late;  // ...the longest
 } ALIGNED(64);
 
-static struct hv_wfi_pcpu wfi_pcpu[MAX_CPUS];
+/* smp_max_cpus of them, as wfi_ipi_sent, from the first hv_wfi_init() */
+static struct hv_wfi_pcpu *wfi_pcpu;
 
 /*
  * When the vGIC last sent each core an IPI, 0 if not since that core began to wait. The only
  * thing here that other cores write: atomic.
  */
-static u64 wfi_ipi_sent[MAX_CPUS];
+static u64 *wfi_ipi_sent;
 
 /*
  * The bit of the counter whose 0 to 1 transitions make the event stream: the highest of bits
@@ -71,7 +73,11 @@ void hv_wfi_init(void)
     u64 freq = mrs(CNTFRQ_EL0);
     u64 bit = hv_wfi_event_bit(freq);
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    if (!wfi_pcpu) {
+        wfi_pcpu = memalign(64, smp_max_cpus * sizeof(*wfi_pcpu));
+        wfi_ipi_sent = calloc(smp_max_cpus, sizeof(*wfi_ipi_sent));
+    }
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         wfi_pcpu[cpu] = (struct hv_wfi_pcpu){0};
         __atomic_store_n(&wfi_ipi_sent[cpu], 0, __ATOMIC_SEQ_CST);
     }
@@ -196,7 +202,7 @@ void hv_wfi_report(void)
 {
     u64 freq = mrs(CNTFRQ_EL0);
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         struct hv_wfi_pcpu *p = &wfi_pcpu[cpu];
 
         if (!p->traps)

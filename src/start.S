@@ -15,6 +15,7 @@
 .extern _reset_stack
 .extern _cpu_reset_c
 .extern smp_reset_stacks
+.extern smp_max_cpus
 .extern wdt_reboot
 
 .section .init, "ax"
@@ -160,9 +161,11 @@ cpu_reset:
     // check if there's already an entry in the stack table for our MPIDR
     mrs x3, mpidr_el1
     and x3, x3, #0xffffff
+    // the table and its length are set once, in smp_init(): until then the length is 0
     adrp x4, smp_reset_stacks
-    add x4, x4, :lo12:smp_reset_stacks
-    ldr x5, =MAX_CPUS
+    ldr x4, [x4, :lo12:smp_reset_stacks]
+    adrp x5, smp_max_cpus
+    ldr w5, [x5, :lo12:smp_max_cpus]
 1:
     cbz x5, 2f // end if table, MPIDR not found -> use shared reset stack
     sub x5, x5, #1

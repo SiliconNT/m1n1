@@ -8,6 +8,7 @@
 #include "gxf.h"
 #include "heapblock.h"
 #include "hv_sprr.h"
+#include "malloc.h"
 #include "memory.h"
 #include "pcie.h"
 #include "smp.h"
@@ -57,35 +58,68 @@ static bool hv_has_ecv;
 static bool hv_leaving; // every core is to leave the guest, and the hypervisor ends
 /* The guest has been entered, and not every core has left it since (hv_start()) */
 static bool hv_guest_entered;
-static bool hv_should_exit[MAX_CPUS];
-bool hv_started_cpus[MAX_CPUS];
-u64 hv_cpus_in_guest;
-u64 hv_saved_sp[MAX_CPUS];
+/*
+ * What the hypervisor keeps for each core: smp_max_cpus slots each, taken from the heap at the
+ * first hv_init() and kept from then on (hv_alloc_cpus()).
+ */
+static bool *hv_should_exit;
+bool *hv_started_cpus;
+/* A bit for each core that runs the guest now, in words of 64: hv_set_in_guest() */
+static u64 *hv_cpus_in_guest;
+u64 *hv_saved_sp; // hv_asm.S
 
 /* Why a core of the device tree did not come into EL2 at hv_init(), NULL if it did */
-static const char *hv_cpu_missing[MAX_CPUS];
+static const char **hv_cpu_missing;
 
 /* What a core is let into the guest with. It reads this once it is on its way there. */
 static struct hv_cpu_entry {
     void *entry;
     u64 regs[4];
     u64 count; // how often it was let in since hv_init()
-} hv_cpu_entry[MAX_CPUS];
+} *hv_cpu_entry;
+
+/* Whether the core runs the guest now: in, on its way in; out, in EL2 */
+void hv_set_in_guest(int cpu, bool in)
+{
+    u64 *word = &hv_cpus_in_guest[cpu / 64];
+
+    if (in)
+        __atomic_or_fetch(word, BIT(cpu % 64), __ATOMIC_ACQUIRE);
+    else
+        __atomic_and_fetch(word, ~BIT(cpu % 64), __ATOMIC_ACQUIRE);
+}
+
+static bool hv_any_in_guest(void)
+{
+    for (int i = 0; i < DIV_ROUND_UP(smp_max_cpus, 64); i++)
+        if (__atomic_load_n(&hv_cpus_in_guest[i], __ATOMIC_ACQUIRE))
+            return true;
+    return false;
+}
+
+/* what, then the indices of the cores that run the guest now */
+static void hv_print_in_guest(const char *what)
+{
+    printf("%s", what);
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++)
+        if (__atomic_load_n(&hv_cpus_in_guest[cpu / 64], __ATOMIC_ACQUIRE) & BIT(cpu % 64))
+            printf(" %d", cpu);
+    printf("\n");
+}
 
 /*
  * How deep each core goes into its EL2 stack, the one the hypervisor runs on for it: the boot
- * core's is m1n1's own, the others' are in secondary_stacks (src/smp.c). Each core marks what it
+ * core's is m1n1's own, the others' are smp_secondary_stack() (src/smp.c). Each core marks what it
  * has not used of it the first time it enters the guest after hv_init(), and hv_stack_report()
  * finds the deepest word that is not the mark any more (SiliconNT docs/findings/0100).
  */
 extern u8 _stack_top[], _stack_bot[];
-extern u8 secondary_stacks[MAX_CPUS][SECONDARY_STACK_SIZE];
 
 #define HV_STACK_MARK 0x4b4354534b435453UL // "STCKSTCK"
 /* Left as it is below where hv_stack_mark() is: its own frame and what it may call */
 #define HV_STACK_SLACK 1024
 
-static bool hv_stack_marked[MAX_CPUS];
+static bool *hv_stack_marked;
 
 static void hv_stack_range(int cpu, u64 *low, u64 *high)
 {
@@ -94,7 +128,7 @@ static void hv_stack_range(int cpu, u64 *low, u64 *high)
         *low = (u64)_stack_top + get_page_size();
         *high = (u64)_stack_bot;
     } else {
-        *low = (u64)secondary_stacks[cpu];
+        *low = (u64)smp_secondary_stack(cpu);
         *high = *low + SECONDARY_STACK_SIZE;
     }
 }
@@ -123,7 +157,7 @@ static void hv_stack_mark(void)
  */
 static void hv_stack_report(void)
 {
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         u64 low, high;
         const u64 *p;
 
@@ -164,7 +198,7 @@ void hv_report_cpus(void)
     u64 freq = mrs(CNTFRQ_EL0);
     int owner = hv_lock_owner();
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         char crumbs[9];
         u64 since = hv_lock_wait_began(cpu);
 
@@ -187,7 +221,7 @@ void hv_report_cpus(void)
         printf("HV: CPU %d has the hypervisor lock\n", owner);
 }
 
-static u64 hv_cpu_state_regs[MAX_CPUS];
+static u64 *hv_cpu_state_regs;
 
 static bool hv_cpu_state_access(struct exc_info *ctx, u64 ipa, u64 *val, bool write, int width)
 {
@@ -196,7 +230,7 @@ static bool hv_cpu_state_access(struct exc_info *ctx, u64 ipa, u64 *val, bool wr
     if (write)
         return hv_pa_rw(ctx, ipa, val, write, width);
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         u64 base = hv_cpu_state_regs[cpu];
         if (!base)
             continue;
@@ -223,7 +257,7 @@ static bool hv_cpu_state_setup_hook(void)
 {
     int node;
 
-    memset(hv_cpu_state_regs, 0, sizeof(hv_cpu_state_regs));
+    memset(hv_cpu_state_regs, 0, smp_max_cpus * sizeof(*hv_cpu_state_regs));
 
     if (hv_sptm_mode == SPTM_NONE)
         return true;
@@ -273,8 +307,9 @@ struct hv_secondary_info_t {
 
 static struct hv_secondary_info_t hv_secondary_info;
 
-u64 nvMem[MAX_CPUS][0x800] __attribute__((aligned(0x4000)));
-u64 anvMem[MAX_CPUS][0x800] __attribute__((aligned(0x4000)));
+/* For SPTM_NESTED_VIRT only: a page for each core, from hv_init() on */
+static u64 (*nvMem)[0x800];
+static u64 (*anvMem)[0x800];
 
 static void hv_enable_sme_zt0(void)
 {
@@ -322,7 +357,7 @@ static bool hv_cpu_waits(int cpu, int timeout_us)
  */
 static void hv_start_cpus(void)
 {
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         u64 line;
 
         hv_cpu_missing[cpu] = NULL;
@@ -359,16 +394,10 @@ bool hv_cpus_ready(void)
 {
     bool ready = true;
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         if (!hv_cpu_missing[cpu])
             continue;
         printf("HV: CPU %d is not in EL2: %s\n", cpu, hv_cpu_missing[cpu]);
-        ready = false;
-    }
-
-    if (smp_cpus_beyond()) {
-        printf("HV: %d CPUs are not in EL2: m1n1 has room for CPUs 0 to %d only\n",
-               smp_cpus_beyond(), MAX_CPUS - 1);
         ready = false;
     }
 
@@ -417,7 +446,7 @@ static void __attribute__((noreturn)) hv_stuck(const char *what)
 
     /* At most 77 characters to a line: the console of the M4 has 78 columns */
     printf("m1n1 is stuck waiting for %s\n", what);
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         char crumbs[9];
 
         if (!smp_has_cpu(cpu))
@@ -434,8 +463,7 @@ static void __attribute__((noreturn)) hv_stuck(const char *what)
     if (guest)
         hv_report_cpus();
     if (!all_back)
-        printf("HV: CPUs still in the guest: 0x%lx\n",
-               __atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE));
+        hv_print_in_guest("HV: CPUs still in the guest:");
 
     /*
      * This core handles the events of the USB controllers now, and sends what their rings hold
@@ -448,8 +476,29 @@ static void __attribute__((noreturn)) hv_stuck(const char *what)
     hv_stop_halt();
 }
 
+/*
+ * The per-CPU state of the hypervisor, at the first hv_init(). Not again after: a core may still
+ * be on its way out of the guest of the last time, and the state stays where it is.
+ */
+static void hv_alloc_cpus(void)
+{
+    if (hv_started_cpus)
+        return;
+
+    hv_should_exit = calloc(smp_max_cpus, sizeof(*hv_should_exit));
+    hv_started_cpus = calloc(smp_max_cpus, sizeof(*hv_started_cpus));
+    hv_cpus_in_guest = calloc(DIV_ROUND_UP(smp_max_cpus, 64), sizeof(*hv_cpus_in_guest));
+    hv_saved_sp = calloc(smp_max_cpus, sizeof(*hv_saved_sp));
+    hv_cpu_missing = calloc(smp_max_cpus, sizeof(*hv_cpu_missing));
+    hv_cpu_entry = calloc(smp_max_cpus, sizeof(*hv_cpu_entry));
+    hv_stack_marked = calloc(smp_max_cpus, sizeof(*hv_stack_marked));
+    hv_cpu_state_regs = calloc(smp_max_cpus, sizeof(*hv_cpu_state_regs));
+}
+
 void hv_init(enum hv_host host)
 {
+    hv_alloc_cpus();
+    hv_exc_init();
     hv_stop_init(host);
     stuck_set_handler(hv_stuck);
     pcie_shutdown();
@@ -492,6 +541,12 @@ void hv_init(enum hv_host host)
 
     if (hv_sptm_mode == SPTM_NESTED_VIRT) {
         printf("Enabling NV\n");
+        if (!nvMem) {
+            nvMem = memalign(0x4000, smp_max_cpus * sizeof(*nvMem));
+            anvMem = memalign(0x4000, smp_max_cpus * sizeof(*anvMem));
+            memset(nvMem, 0, smp_max_cpus * sizeof(*nvMem));
+            memset(anvMem, 0, smp_max_cpus * sizeof(*anvMem));
+        }
         hv_write_hcr(mrs(SYS_HCR_EL2) | HCR_NV2 | HCR_NV);
         msr(VNCR_EL2, &nvMem[0]);
         msr(SYS_IMP_APL_AVNCR_EL2, &anvMem[0]);
@@ -519,7 +574,7 @@ void hv_init(enum hv_host host)
     }
 
     hv_lock_init();
-    memset(hv_stack_marked, 0, sizeof(hv_stack_marked));
+    memset(hv_stack_marked, 0, smp_max_cpus * sizeof(*hv_stack_marked));
     // After CNTHCTL_EL2 has been set up above: this adds the event stream
     hv_wfi_init();
     hv_psci_init();
@@ -553,7 +608,7 @@ int hv_lead_cpu(void)
 {
     if (boot_cpu_idx >= 0 && __atomic_load_n(&hv_started_cpus[boot_cpu_idx], __ATOMIC_SEQ_CST))
         return boot_cpu_idx;
-    for (int i = 0; i < MAX_CPUS; i++)
+    for (int i = 0; i < smp_max_cpus; i++)
         if (__atomic_load_n(&hv_started_cpus[i], __ATOMIC_SEQ_CST))
             return i;
     return -1;
@@ -575,7 +630,7 @@ static void hv_leave(void)
 
     /* Those in the guest, and those that wait in EL2 for a WFI of the guest to end (hv_wfi.c) */
     sysop("dsb ishst");
-    for (int i = 0; i < MAX_CPUS; i++)
+    for (int i = 0; i < smp_max_cpus; i++)
         if (i != smp_id() && hv_started_cpus[i])
             smp_send_ipi(i);
     /* The boot core, should the guest have turned it off */
@@ -712,8 +767,8 @@ bool hv_start(void *entry, u64 regs[4])
     else
         printf("HV: m1n1's heap has no limit\n");
 
-    memset(hv_should_exit, 0, sizeof(hv_should_exit));
-    memset(hv_started_cpus, 0, sizeof(hv_started_cpus));
+    memset(hv_should_exit, 0, smp_max_cpus * sizeof(*hv_should_exit));
+    memset(hv_started_cpus, 0, smp_max_cpus * sizeof(*hv_started_cpus));
 
     hv_leaving = false;
     hv_started_cpus[boot_cpu_idx] = true;
@@ -750,7 +805,8 @@ bool hv_start(void *entry, u64 regs[4])
     hv_arm_tick(false);
     hv_pinned_cpu = -1;
     hv_want_cpu = -1;
-    hv_cpus_in_guest = BIT(smp_id());
+    memset(hv_cpus_in_guest, 0, DIV_ROUND_UP(smp_max_cpus, 64) * sizeof(*hv_cpus_in_guest));
+    hv_set_in_guest(smp_id(), true);
     hv_guest_entered = true;
 
     hv_write_cntvoff();
@@ -777,7 +833,7 @@ bool hv_start(void *entry, u64 regs[4])
 
     bool all_back = true;
 
-    for (int i = 0; i < MAX_CPUS; i++) {
+    for (int i = 0; i < smp_max_cpus; i++) {
         /* One that is not in the guest any more may not be back where it waits yet */
         if (i == boot_cpu_idx || !hv_cpu_entry[i].count)
             continue;
@@ -962,12 +1018,12 @@ bool hv_start_secondary(int cpu, void *entry, u64 regs[4])
 
     hv_should_exit[cpu] = false;
     __atomic_store_n(&hv_started_cpus[cpu], true, __ATOMIC_SEQ_CST);
-    __atomic_or_fetch(&hv_cpus_in_guest, BIT(cpu), __ATOMIC_ACQUIRE);
+    hv_set_in_guest(cpu, true);
 
     if (!smp_call4_until(cpu, hv_enter_secondary, 0, 0, 0, 0, deadline)) {
         /* Taken back: the guest is not to count on it */
         __atomic_store_n(&hv_started_cpus[cpu], false, __ATOMIC_SEQ_CST);
-        __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(cpu), __ATOMIC_ACQUIRE);
+        hv_set_in_guest(cpu, false);
         hv_print_cpu_on_timeout(cpu, "set off into the guest");
         return false;
     }
@@ -980,6 +1036,15 @@ u64 hv_cpu_entry_count(int cpu)
     return hv_cpu_entry[cpu].count;
 }
 
+/* Whether the guest runs on a core other than this one */
+static bool hv_others_started(void)
+{
+    for (int i = 0; i < smp_max_cpus; i++)
+        if (i != smp_id() && hv_started_cpus[i])
+            return true;
+    return false;
+}
+
 /*
  * The guest turns this core off: it leaves the guest, with the lock held, and waits in EL2 until
  * hv_start_secondary() lets it in again. Returns only on the last core the guest runs on, which
@@ -990,20 +1055,23 @@ void hv_cpu_off(struct exc_info *ctx)
     /* The host is switching to this core: it gets to see it, in this call, before it is gone */
     hv_maybe_switch_cpu(ctx, START_HV, HV_CPU_SWITCH, NULL);
 
-    if (!hv_leaving && !(hv_get_started_cpus() & ~BIT(smp_id())))
+    if (!hv_leaving && !hv_others_started())
         return;
 
     hv_leave_guest();
 }
 
-/* The cores the guest runs on, a bit for each: the host asks, it is not told (P_HV_STARTED_CPUS) */
-u64 hv_get_started_cpus(void)
+/*
+ * Cores first to first + 63, a bit for each that the guest runs on now, 0 for those beyond the
+ * last: the host asks, it is not told (P_HV_STARTED_CPUS)
+ */
+u64 hv_get_started_cpus(int first)
 {
     u64 mask = 0;
 
-    for (int i = 0; i < MAX_CPUS; i++)
+    for (int i = first; i < first + 64 && i < smp_max_cpus; i++)
         if (hv_started_cpus[i])
-            mask |= BIT(i);
+            mask |= BIT(i - first);
     return mask;
 }
 
@@ -1032,18 +1100,18 @@ bool hv_rendezvous_try(void)
 {
     int timeout = 1000000;
 
-    if (!__atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE))
+    if (!hv_any_in_guest())
         return true;
 
     /* IPI all CPUs. This might result in spurious IPIs to the guest... */
-    for (int i = 0; i < MAX_CPUS; i++) {
+    for (int i = 0; i < smp_max_cpus; i++) {
         if (i != smp_id() && hv_started_cpus[i]) {
             smp_send_ipi(i);
         }
     }
 
     while (timeout--) {
-        if (!__atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE))
+        if (!hv_any_in_guest())
             return true;
     }
     return false;
@@ -1051,14 +1119,15 @@ bool hv_rendezvous_try(void)
 
 void hv_rendezvous(void)
 {
-    if (!hv_rendezvous_try())
-        hv_panic("HV: Failed to rendezvous, missing CPUs: 0x%lx (current: %d)\n",
-                 __atomic_load_n(&hv_cpus_in_guest, __ATOMIC_ACQUIRE), smp_id());
+    if (!hv_rendezvous_try()) {
+        hv_print_in_guest("HV: Failed to rendezvous, missing CPUs:");
+        hv_panic("HV: Failed to rendezvous (current: %d)\n", smp_id());
+    }
 }
 
 bool hv_switch_cpu(int cpu)
 {
-    if (cpu > MAX_CPUS || cpu < 0 || !hv_started_cpus[cpu]) {
+    if (cpu >= smp_max_cpus || cpu < 0 || !hv_started_cpus[cpu]) {
         printf("HV: CPU #%d is inactive or invalid\n", cpu);
         return false;
     }
@@ -1084,7 +1153,7 @@ bool hv_switch_cpu(int cpu)
  */
 bool hv_pin_cpu(int cpu)
 {
-    if (cpu != -1 && (cpu < 0 || cpu >= MAX_CPUS || !hv_started_cpus[cpu]))
+    if (cpu != -1 && (cpu < 0 || cpu >= smp_max_cpus || !hv_started_cpus[cpu]))
         return false;
 
     hv_pinned_cpu = cpu;
@@ -1188,7 +1257,7 @@ void hv_maybe_exit(void)
         return;
 
     /* Before the lock: who has it may wait for this in hv_rendezvous() */
-    __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
+    hv_set_in_guest(smp_id(), false);
     /*
      * As in hv_exc_entry(), an SError stays pending while this core waits for the lock: the one
      * that has it may be printing what was counted. Once the lock is held SErrors are back on,

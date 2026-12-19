@@ -79,7 +79,7 @@
 /* How many calls of functions that are not there get a line of their own */
 #define PSCI_LOG_ABSENT 8
 
-extern bool hv_started_cpus[MAX_CPUS];
+extern bool *hv_started_cpus;
 
 static struct {
     u64 cpu_on;         // CPU_ON calls...
@@ -139,7 +139,7 @@ static bool hv_psci_has_cpu(int cpu)
 /* The core with these affinity fields, or -1 if it is none of those in EL2 */
 static int hv_psci_find_cpu(u64 affinity)
 {
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++)
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++)
         if (hv_psci_has_cpu(cpu) && smp_get_mpidr(cpu) == affinity)
             return cpu;
     return -1;
@@ -147,7 +147,7 @@ static int hv_psci_find_cpu(u64 affinity)
 
 static void hv_psci_print_cpus(void)
 {
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++)
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++)
         if (hv_psci_has_cpu(cpu))
             printf("HV: CPU %d: MPIDR 0x%lx, %s\n", cpu, smp_get_mpidr(cpu),
                    hv_started_cpus[cpu] ? "in the guest" : "waiting in EL2");

@@ -174,6 +174,7 @@ static void print_layout(const struct selfboot_layout *l)
     printf("  boot arguments     0x%lx .. 0x%lx\n", l->bootargs,
            l->bootargs + SELFBOOT_BOOTARGS_SIZE);
     printf("  AIC to GIC table   0x%lx .. 0x%lx\n", l->aicmap, l->aicmap + SELFBOOT_AICMAP_SIZE);
+    printf("  core MPIDR table   0x%lx .. 0x%lx\n", l->cpumap, l->cpumap + SELFBOOT_CPUMAP_SIZE);
     if (l->logo_size)
         printf("  iBoot's logo       0x%lx .. 0x%lx\n", l->logo, l->logo + l->logo_size);
     if (l->disk_size)
@@ -271,6 +272,17 @@ static int selfboot_enter(struct selfboot_layout *l, enum hv_host host)
      * this says which core is missing while the screen is still m1n1's
      */
     if (!hv_cpus_ready())
+        return selfboot_give_back(usage, host);
+
+    /*
+     * The table of the MPIDRs of the cores: P_HV_CPUMAP, in load_firmware(). Every core has read
+     * its own by now, and the device tree of the guest is still m1n1's to write
+     */
+    int cpumap_size = hv_cpumap((struct hv_cpumap *)l->cpumap, SELFBOOT_CPUMAP_SIZE);
+    if (cpumap_size < 0)
+        return selfboot_give_back(usage, host);
+    l->cpumap_size = cpumap_size;
+    if (selfboot_adt_cpumap((void *)l->adt_base, l) < 0)
         return selfboot_give_back(usage, host);
 
     selfboot_regs();

@@ -459,21 +459,28 @@ void mmu_map_framebuffer(u64 addr, size_t size)
     mmu_add_mapping(addr, addr, size, MAIR_IDX_NORMAL_NC, PERM_RW_EL0);
 }
 
-static void mmu_remap_smp_shared(void)
+/*
+ * Make sure there is absolutely no mapping anywhere that tries to access this area through
+ * caches to prevent mismatched views of memory between cores that run with MMU off vs. on.
+ */
+static void mmu_remap_uncached(u64 base, u64 size)
 {
-    extern u8 _smp_shared_start[], _smp_shared_end[];
-    u64 base = (u64)_smp_shared_start;
-    u64 size = _smp_shared_end - _smp_shared_start;
-
-    /*
-     * Make sure there is absolutely no mapping anywhere that tries to access this area
-     * through caches to prevent mismatched views of memory between cores that run with
-     * MMU off vs. on.
-     */
     mmu_add_mapping(base, base, size, MAIR_IDX_DEVICE_nGnRnE, PERM_RW);
     mmu_add_mapping(base | REGION_RWX_EL0, base, size, MAIR_IDX_DEVICE_nGnRnE, PERM_RW_EL0);
     mmu_add_mapping(base | REGION_RW_EL0, base, size, MAIR_IDX_DEVICE_nGnRnE, PERM_RW_EL0);
     mmu_add_mapping(base | REGION_RX_EL1, base, size, MAIR_IDX_DEVICE_nGnRnE, PERM_RW_EL0);
+}
+
+/* .data.smp_shared, and what smp_init() has put on the heap for the same (src/smp.c) */
+static void mmu_remap_smp_shared(void)
+{
+    extern u8 _smp_shared_start[], _smp_shared_end[];
+    u64 base, size;
+
+    mmu_remap_uncached((u64)_smp_shared_start, _smp_shared_end - _smp_shared_start);
+    smp_shared_heap(&base, &size);
+    if (size)
+        mmu_remap_uncached(base, size);
 }
 
 /*
@@ -674,7 +681,7 @@ static void mmu_secondary_setup(void)
      * both to be safe since this code only runs once after a core is started for the first time.
      */
     sysop("dsb sy"); // ensure all stores to RAM with Device-nGnRnE semantics are completed
-    dc_ivac_range(secondary_stacks[smp_id()], SECONDARY_STACK_SIZE);
+    dc_ivac_range(smp_secondary_stack(smp_id()), SECONDARY_STACK_SIZE);
     sysop("dsb sy"); // ensure cache invalidation is completed
 
     write_sctlr(sctlr);

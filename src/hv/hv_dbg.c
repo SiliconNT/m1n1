@@ -22,6 +22,7 @@
 
 #include "hv.h"
 #include "cpu_regs.h"
+#include "malloc.h"
 #include "smp.h"
 #include "string.h"
 #include "types.h"
@@ -38,11 +39,14 @@ struct hv_dbg_cpu {
     u64 writes;
 } ALIGNED(64);
 
-static struct hv_dbg_cpu hv_dbg[MAX_CPUS];
+/* smp_max_cpus of them, from the first hv_dbg_init() */
+static struct hv_dbg_cpu *hv_dbg;
 
 void hv_dbg_init(void)
 {
-    memset(hv_dbg, 0, sizeof(hv_dbg));
+    if (!hv_dbg)
+        hv_dbg = memalign(64, smp_max_cpus * sizeof(*hv_dbg));
+    memset(hv_dbg, 0, smp_max_cpus * sizeof(*hv_dbg));
 }
 
 /* A core is about to start the guest again: its debug registers are as after a reset */
@@ -94,7 +98,7 @@ void hv_dbg_report(void)
 {
     u64 reads = 0, writes = 0;
 
-    for (int i = 0; i < MAX_CPUS; i++) {
+    for (int i = 0; i < smp_max_cpus; i++) {
         reads += hv_dbg[i].reads;
         writes += hv_dbg[i].writes;
     }

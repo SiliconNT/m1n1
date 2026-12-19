@@ -24,6 +24,7 @@ m1n1 occupies is not part of the memory the boot arguments describe:
     next 2 MB boundary    the firmware image, entered at its first byte
     after the image       Apple boot arguments, one 16 KB page
     next page             the table of AIC lines and SPIs, one 16 KB page
+    next page             the table of the MPIDRs of the cores, one 16 KB page
     next page             what iBoot has drawn on the screen, if anything
     next 2 MB boundary    the boot disk image, with --disk
     ...
@@ -50,11 +51,19 @@ it loads the firmware itself; the hypervisor forwards the lines by the same tabl
 firmware finds the address and the size in bytes in the entry AICToGIC of
 /chosen/memory-map.
 
+The table of the MPIDRs of the cores: the version (2), the count, then an entry for each core,
+all of it in units of 32 bits; the k-th entry is the low 24 bits of MPIDR_EL1 and the low 32
+bits of CLIDR_EL1 of the core whose "cpu-id" in the device tree is k, both 0 if there is no
+such core, and the count is the highest "cpu-id" + 1. The device tree does not have them. Each
+core reads its own when it starts to run m1n1, so m1n1 writes the table (P_HV_CPUMAP,
+hv_cpumap() of src/hv/hv_layout.c) after the hypervisor has had every core come into EL2. The
+firmware finds it by the entry CoreMPIDR of /chosen/memory-map, and does not go on without it.
+
 What iBoot has drawn on the screen, its logo, is kept by m1n1 from before it draws anything
-itself. m1n1 writes it after the table (P_FB_BOOT_LOGO, fb_boot_logo() of src/fb.c): where
-it was on the screen, its width and height, and its pixels. The firmware finds the address
-and the size in bytes in the entry BootLogo of /chosen/memory-map. A screen that was black
-gives no entry.
+itself. m1n1 writes it after the table of the MPIDRs (P_FB_BOOT_LOGO, fb_boot_logo() of
+src/fb.c): where it was on the screen, its width and height, and its pixels. The firmware
+finds the address and the size in bytes in the entry BootLogo of /chosen/memory-map. A screen
+that was black gives no entry.
 
 Before anything is written to the target, the script checks that these ranges fit in guest
 RAM, that the framebuffer lies outside it, that nothing iBoot listed in
@@ -218,6 +227,8 @@ BOOTARGS_SIZE = PAGE
 # The table of AIC lines and SPIs: SELFBOOT_AICMAP_SIZE in src/selfboot.h
 AICMAP_SIZE = PAGE
 AICMAP_VERSION = 1
+# The table of the MPIDRs of the cores: SELFBOOT_CPUMAP_SIZE in src/selfboot.h
+CPUMAP_SIZE = PAGE
 
 # The boot disk starts on a 2 MB boundary like the image. The firmware's pages are 4 KB,
 # and it is to reserve exactly the pages the disk lies in.
@@ -350,7 +361,8 @@ class Layout:
         self.image_size = image_len
         self.bootargs = self.image_base + align(image_len)
         self.aicmap = self.bootargs + BOOTARGS_SIZE
-        self.logo = self.aicmap + AICMAP_SIZE
+        self.cpumap = self.aicmap + AICMAP_SIZE
+        self.logo = self.cpumap + CPUMAP_SIZE
         self.logo_size = logo_len
         self.end = self.logo + align(logo_len)
         self.disk_base = align_up(self.end, DISK_ALIGN)
@@ -363,12 +375,13 @@ class Layout:
             ("firmware image", self.image_base, self.image_size),
             ("boot arguments", self.bootargs, BOOTARGS_SIZE),
             ("AIC to GIC table", self.aicmap, AICMAP_SIZE),
+            ("core MPIDR table", self.cpumap, CPUMAP_SIZE),
             ("firmware work area", self.uefi_base, UEFI_REGION_SIZE),
         ]
         if disk_len:
-            self.used.insert(4, ("boot disk", self.disk_base, self.disk_size))
+            self.used.insert(5, ("boot disk", self.disk_base, self.disk_size))
         if logo_len:
-            self.used.insert(4, ("iBoot's logo", self.logo, self.logo_size))
+            self.used.insert(5, ("iBoot's logo", self.logo, self.logo_size))
 
 layout = Layout(u, len(image), len(disk) if disk is not None else 0, p.fb_boot_logo(0))
 problems = []
@@ -381,7 +394,7 @@ for name, base, size in layout.used:
     if base < layout.phys_base or base + size > layout.mem_top:
         problems.append(f"{name} does not fit in guest RAM")
 if layout.end > layout.uefi_base:
-    problems.append("the image, the boot arguments and the table reach into the firmware "
+    problems.append("the image, the boot arguments and the tables reach into the firmware "
                     "work area")
 elif layout.disk_size and layout.disk_base + layout.disk_size > layout.uefi_base:
     problems.append("the boot disk reaches into the firmware work area: there is room for "
@@ -1055,6 +1068,15 @@ if u.mrs(ICH_MISR_EL2):
 uart_base = hv.adt["/arm-io/uart0"].get_reg(0)[0]
 print(f"Virtual UART at 0x{uart_base:x}")
 
+def write_cpumap(base):
+    """Has m1n1 write the table of the MPIDRs of the cores to its page. Returns its size in
+    bytes, as the firmware is told it."""
+    size = p.hv_cpumap(base, CPUMAP_SIZE)
+    if size < 0:
+        sys.exit("m1n1 wrote no table of the MPIDRs of the cores (P_HV_CPUMAP returned -1): it "
+                 "has said why above. The guest has not run.")
+    return size
+
 def write_aicmap(base):
     """Has m1n1 write the table of AIC lines and SPIs to its page and prints what it says.
     Returns its size in bytes, as the firmware is told it."""
@@ -1099,6 +1121,8 @@ def load_firmware(hv, image, disk, layout):
     memory_map.DeviceTree = (layout.adt_base, layout.adt_size)
     memory_map.BootArgs = (layout.bootargs, BOOTARGS_SIZE)
     memory_map.AICToGIC = (layout.aicmap, write_aicmap(layout.aicmap))
+    # hv.init() has had every core come into EL2
+    memory_map.CoreMPIDR = (layout.cpumap, write_cpumap(layout.cpumap))
     if layout.logo_size:
         p.fb_boot_logo(layout.logo)
         memory_map.BootLogo = (layout.logo, layout.logo_size)

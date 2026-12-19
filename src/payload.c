@@ -339,7 +339,7 @@ int payload_run(void)
         if (enable_tso) {
 
             do_enable_tso();
-            for (int i = 0; i < MAX_CPUS; i++) {
+            for (int i = 0; i < smp_max_cpus; i++) {
                 if (i == boot_cpu_idx)
                     continue;
                 if (smp_is_alive(i)) {

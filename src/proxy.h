@@ -95,6 +95,7 @@ typedef enum {
     P_SMP_CALL_EL0,
     P_SMP_CALL_EL0_SYNC,
     P_SMP_START_SECONDARY,
+    P_SMP_MAX_CPUS,
 
     P_HEAPBLOCK_ALLOC = 0x600, // Heap and memory management ops
     P_MALLOC,
@@ -156,6 +157,7 @@ typedef enum {
     P_HV_AICMAP,
     P_HV_STARTED_CPUS,
     P_HV_CPU_ENTRY_COUNT,
+    P_HV_CPUMAP,
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,

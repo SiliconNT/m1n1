@@ -7,7 +7,12 @@
 #include "types.h"
 #include "utils.h"
 
-extern u8 secondary_stacks[MAX_CPUS][SECONDARY_STACK_SIZE];
+/*
+ * One more than the highest cpu-id of the device tree, from smp_init() on, 0 before: the CPU
+ * indices go from 0 to below this, and each per-CPU array of m1n1 has this many slots.
+ */
+extern int smp_max_cpus;
+
 extern u8 secondary_stacks_el3[MAX_EL3_CPUS][SECONDARY_STACK_SIZE];
 
 void smp_secondary_entry(void);
@@ -40,8 +45,10 @@ bool smp_is_idle(int cpu);
 u64 smp_call_count(int cpu);
 u64 smp_current_call(int cpu);
 bool smp_has_cpu(int cpu);
-int smp_cpus_beyond(void);
 uint64_t smp_get_mpidr(int cpu);
+u64 smp_get_clidr(int cpu);
+u8 *smp_secondary_stack(int cpu);
+void smp_shared_heap(u64 *base, u64 *size);
 u64 smp_get_release_addr(int cpu);
 void smp_set_wfe_mode(bool new_mode);
 void smp_send_ipi(int cpu);

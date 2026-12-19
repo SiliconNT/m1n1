@@ -204,12 +204,15 @@ static struct {
     u64 stops;
 } xt_stats;
 
-/* The page each core last faulted on, and what hv_pt_switch_count() was then */
+/*
+ * The page each core last faulted on, and what hv_pt_switch_count() was then: smp_max_cpus of
+ * them, from the first hv_xtrack_init()
+ */
 static struct xt_last {
     u64 page;
     u64 switches;
     u32 repeats;
-} xtrack_last[MAX_CPUS];
+} *xtrack_last;
 
 /* Every shadow page is free */
 static void xt_free_all(void)
@@ -255,7 +258,9 @@ void hv_xtrack_init(void)
     xt_stats.rerecorded = 0;
     xt_stats.stops = 0;
 
-    for (int i = 0; i < MAX_CPUS; i++)
+    if (!xtrack_last)
+        xtrack_last = calloc(smp_max_cpus, sizeof(*xtrack_last));
+    for (int i = 0; i < smp_max_cpus; i++)
         hv_xtrack_init_cpu(i);
 }
 

@@ -620,6 +620,7 @@ class M1N1Proxy(Reloadable):
     P_SMP_CALL_EL0 = 0x509
     P_SMP_CALL_SYNC_EL0 = 0x50a
     P_SMP_START_SECONDARY = 0x50b
+    P_SMP_MAX_CPUS = 0x50c
 
     P_HEAPBLOCK_ALLOC = 0x600
     P_MALLOC = 0x601
@@ -680,6 +681,7 @@ class M1N1Proxy(Reloadable):
     P_HV_AICMAP = 0xc16
     P_HV_STARTED_CPUS = 0xc17
     P_HV_CPU_ENTRY_COUNT = 0xc18
+    P_HV_CPUMAP = 0xc19
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1079,6 +1081,10 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_SMP_CALL_SYNC_EL0, cpu, addr, *args)
     def smp_start_secondary(self, cpu):
         return self.request(self.P_SMP_START_SECONDARY, cpu)
+    def smp_max_cpus(self):
+        """smp_max_cpus of src/smp.c: one more than the highest cpu-id of the device tree, the
+        CPU indices go below it"""
+        return self.request(self.P_SMP_MAX_CPUS)
 
     def heapblock_alloc(self, size):
         return self.request(self.P_HEAPBLOCK_ALLOC, size)
@@ -1203,12 +1209,20 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_HV_AICMAP, dest, signed=True)
     def hv_started_cpus(self):
         """hv_get_started_cpus() of src/hv/hv.c: the CPUs the guest runs on now, a bit for
-        each"""
-        return self.request(self.P_HV_STARTED_CPUS)
+        each, asked for 64 CPUs at a time"""
+        mask = 0
+        for first in range(0, self.smp_max_cpus(), 64):
+            mask |= self.request(self.P_HV_STARTED_CPUS, first) << first
+        return mask
     def hv_cpu_entry_count(self, cpu):
         """hv_cpu_entry_count() of src/hv/hv.c: how often the CPU has been let into the guest
         since the hypervisor was set up"""
         return self.request(self.P_HV_CPU_ENTRY_COUNT, cpu)
+    def hv_cpumap(self, dest, size):
+        """hv_cpumap() of src/hv/hv_layout.c: writes the table of the MPIDRs and CLIDR_EL1s of
+        the cores to dest, which has room for size bytes. Returns its size in bytes, or -1 if it
+        does not fit (m1n1 has said why on its console). For after hv_init()."""
+        return self.request(self.P_HV_CPUMAP, dest, size, signed=True)
 
     def fb_init(self):
         return self.request(self.P_FB_INIT)

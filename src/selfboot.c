@@ -21,12 +21,14 @@
 #define SPARE_ENTRY "MemoryMapReserved-"
 #define RAMDISK     "RAMDisk"
 #define AICTOGIC    "AICToGIC"
+#define COREMPIDR   "CoreMPIDR"
 #define BOOTLOGO    "BootLogo"
 
 /* What comes between the image and the boot disk */
 static u64 after_image(const struct selfboot_layout *l)
 {
-    return SELFBOOT_BOOTARGS_SIZE + SELFBOOT_AICMAP_SIZE + ALIGN_UP(l->logo_size, SELFBOOT_PAGE);
+    return SELFBOOT_BOOTARGS_SIZE + SELFBOOT_AICMAP_SIZE + SELFBOOT_CPUMAP_SIZE +
+           ALIGN_UP(l->logo_size, SELFBOOT_PAGE);
 }
 
 /* Without base + size, which need not fit in 64 bits */
@@ -55,7 +57,7 @@ int selfboot_layout_init(struct selfboot_layout *l, u64 phys_base, const struct 
     if (l->mem_top < SELFBOOT_UEFI_REGION || l->phys_base > l->mem_top - SELFBOOT_UEFI_REGION ||
         l->image_base + after_image(l) > l->mem_top - SELFBOOT_UEFI_REGION) {
         printf("selfboot: guest RAM 0x%lx .. 0x%lx has no room for the device tree, the "
-               "boot arguments, the table, iBoot's logo and the firmware's work area\n",
+               "boot arguments, the tables, iBoot's logo and the firmware's work area\n",
                l->phys_base, l->mem_top);
         return -1;
     }
@@ -119,7 +121,8 @@ int selfboot_layout_image(struct selfboot_layout *l, u64 size)
     l->image_size = size;
     l->bootargs = l->image_base + ALIGN_UP(size, SELFBOOT_PAGE);
     l->aicmap = l->bootargs + SELFBOOT_BOOTARGS_SIZE;
-    l->logo = l->aicmap + SELFBOOT_AICMAP_SIZE;
+    l->cpumap = l->aicmap + SELFBOOT_AICMAP_SIZE;
+    l->logo = l->cpumap + SELFBOOT_CPUMAP_SIZE;
     l->disk_base = ALIGN_UP(l->bootargs + after_image(l), SELFBOOT_DISK_ALIGN);
     return 0;
 }
@@ -307,6 +310,12 @@ int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l)
     if (l->logo_size)
         add_range(dest, node, BOOTLOGO, l->logo, l->logo_size);
     return 0;
+}
+
+/* The node is there: selfboot_adt() has looked it up before */
+int selfboot_adt_cpumap(void *dest, const struct selfboot_layout *l)
+{
+    return add_range(dest, adt_path_offset(adt, MEMORY_MAP), COREMPIDR, l->cpumap, l->cpumap_size);
 }
 
 int selfboot_adt_unname(void *dest, const char *path)

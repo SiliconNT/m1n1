@@ -91,7 +91,7 @@ static void apply_mitigations(void)
 void mitigations_perform(void)
 {
     apply_mitigations();
-    for (int i = 0; i < MAX_CPUS; i++) {
+    for (int i = 0; i < smp_max_cpus; i++) {
         if (i == boot_cpu_idx)
             continue;
         if (smp_is_alive(i)) {

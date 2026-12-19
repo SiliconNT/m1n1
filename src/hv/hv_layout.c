@@ -13,6 +13,9 @@
  *
  * Which SPI of that GIC each line of AIC is, is read from the device tree too: hv_aicmap().
  * hv_vgic.c forwards the lines by it, and the firmware is handed the same table.
+ *
+ * Which MPIDR each core has is not in the device tree. The firmware is handed what the cores
+ * have read themselves: hv_cpumap().
  */
 
 #include "hv.h"
@@ -87,23 +90,22 @@ bool hv_io_ranges_next(struct hv_io_ranges *it, u64 *base, u64 *size)
 }
 
 /*
- * All the Redistributors a guest can ever be shown. hv_vgic.c has one for every core up to
- * the last that runs m1n1 when the hypervisor is initialized, which is not known when this
- * is first asked.
+ * All the Redistributors a guest can ever be shown, one for each core index of the device tree.
+ * hv_vgic.c has one for every core up to the last that runs m1n1 when the hypervisor is
+ * initialized, which is not known when this is first asked.
  */
-#define VGIC_REDIST_SPAN (MAX_CPUS * HV_VGIC_REDIST_SIZE)
-
-static const struct {
-    const char *name;
-    u64 base, size;
-} vgic_ranges[] = {
-    {"Distributor", HV_VGIC_DIST_BASE, HV_VGIC_DIST_SIZE},
-    {"Redistributors", HV_VGIC_REDIST_BASE, VGIC_REDIST_SPAN},
-};
+#define VGIC_REDIST_SPAN (smp_max_cpus * HV_VGIC_REDIST_SIZE)
 
 /* Something of the machine: says which of the two ranges it lies in, if any */
 static bool in_the_way(const char *what, u64 base, u64 size)
 {
+    const struct {
+        const char *name;
+        u64 base, size;
+    } vgic_ranges[] = {
+        {"Distributor", HV_VGIC_DIST_BASE, HV_VGIC_DIST_SIZE},
+        {"Redistributors", HV_VGIC_REDIST_BASE, VGIC_REDIST_SPAN},
+    };
     bool is = false;
 
     if (!size)
@@ -265,4 +267,31 @@ int hv_aicmap(struct hv_aicmap *map)
                "lines of this AIC\n",
                left_out);
     return 2 * sizeof(u32) + count * sizeof(u32);
+}
+
+/* ---- MPIDRs of the cores ---- */
+
+int hv_cpumap(struct hv_cpumap *map, u64 room)
+{
+    u64 size = sizeof(*map) + smp_max_cpus * sizeof(map->cpu[0]);
+
+    if (size > room) {
+        printf("HV: the table of the MPIDRs of CPUs 0 .. %d takes 0x%lx bytes, there is room for "
+               "0x%lx\n",
+               smp_max_cpus - 1, size, room);
+        return -1;
+    }
+
+    map->version = HV_CPUMAP_VERSION;
+    map->count = smp_max_cpus;
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
+        map->cpu[cpu].mpidr = smp_get_mpidr(cpu);
+        map->cpu[cpu].clidr = smp_get_clidr(cpu);
+    }
+
+    printf("HV: MPIDR and CLIDR_EL1 of CPUs 0 .. %u:", map->count - 1);
+    for (u32 cpu = 0; cpu < map->count; cpu++)
+        printf(" 0x%x/0x%x", map->cpu[cpu].mpidr, map->cpu[cpu].clidr);
+    printf("\n");
+    return size;
 }

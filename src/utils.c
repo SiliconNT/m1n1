@@ -6,6 +6,7 @@
 #include "utils.h"
 #include "cpu_regs.h"
 #include "iodev.h"
+#include "malloc.h"
 #include "smp.h"
 #include "types.h"
 #include "utils.h"
@@ -196,14 +197,22 @@ bool spin_lock_until(spinlock_t *lock, u64 deadline)
 
 /*
  * The last 8 breadcrumbs of each core: where it went last, a character for each place, for when
- * it does not come back (hv_report_cpus(), hv_stuck())
+ * it does not come back (hv_report_cpus(), hv_stuck()). From breadcrumbs_init() on, which main.c
+ * calls once smp_init() has counted the cores: none are left before.
  */
-static volatile u64 breadcrumbs[MAX_CPUS];
+static volatile u64 *breadcrumbs;
+
+void breadcrumbs_init(void)
+{
+    breadcrumbs = calloc(smp_max_cpus, sizeof(*breadcrumbs));
+}
 
 void breadcrumb(char c)
 {
     int cpu = smp_id();
 
+    if (!breadcrumbs)
+        return;
     breadcrumbs[cpu] = (breadcrumbs[cpu] << 8) | (u8)c;
     sysop("dmb ish");
 }

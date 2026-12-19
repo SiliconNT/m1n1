@@ -13,11 +13,12 @@
  * firmware is handed, the way siliconnt/firmware/run_firmware.py does it on the host:
  *
  *   phys_base             start of guest RAM
- *   phys_base + 32 MB     Apple device tree, with the table and the boot disk in
+ *   phys_base + 32 MB     Apple device tree, with the tables and the boot disk in
  *                         /chosen/memory-map
  *   next 2 MB boundary    the firmware image, entered at its first byte
  *   after the image       Apple boot arguments, one 16 KB page
  *   next page             the table of AIC lines and SPIs (hv_aicmap()), one 16 KB page
+ *   next page             the table of the MPIDRs of the cores (hv_cpumap()), one 16 KB page
  *   next page             what iBoot has drawn on the screen (fb_boot_logo()), if anything
  *   next 2 MB boundary    the boot disk image
  *   ...
@@ -34,6 +35,7 @@
 #define SELFBOOT_IMAGE_ALIGN   0x200000UL
 #define SELFBOOT_BOOTARGS_SIZE SELFBOOT_PAGE
 #define SELFBOOT_AICMAP_SIZE   SELFBOOT_PAGE
+#define SELFBOOT_CPUMAP_SIZE   SELFBOOT_PAGE
 #define SELFBOOT_DISK_ALIGN    0x200000UL
 /* The firmware's pages: it reserves exactly the pages the disk lies in */
 #define SELFBOOT_DISK_PAGE 0x1000UL
@@ -50,6 +52,8 @@ struct selfboot_layout {
     u64 bootargs;
     u64 aicmap;
     u64 aicmap_size; /* the bytes of the table in it: 0 until it is written */
+    u64 cpumap;
+    u64 cpumap_size; /* the same */
     u64 logo;
     u64 logo_size; /* in bytes: 0 if the screen was black */
     u64 disk_base;
@@ -81,7 +85,10 @@ u64 selfboot_m1n1_heap(u64 mem_size);
 
 /* The most bytes the firmware image may have: the size of the buffer to read it into */
 u64 selfboot_image_room(const struct selfboot_layout *l);
-/* The image, read to image_base, has this size: sets bootargs, aicmap and disk_base */
+/*
+ * The image, read to image_base, has this size: sets bootargs, aicmap, cpumap, logo and
+ * disk_base
+ */
 int selfboot_layout_image(struct selfboot_layout *l, u64 size);
 
 /* The same for the boot disk: valid after selfboot_layout_image(). Size 0: there is none */
@@ -105,6 +112,11 @@ void selfboot_boot_args(struct boot_args *out, const struct boot_args *cur,
  * aicmap_size is what AICToGIC says.
  */
 int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l);
+/*
+ * CoreMPIDR in /chosen/memory-map of that copy, once the table of the MPIDRs is written, which
+ * is after hv_init(): cpumap_size is what it says.
+ */
+int selfboot_adt_cpumap(void *dest, const struct selfboot_layout *l);
 /*
  * The node at `path` of that copy loses its name: the value of its property "name" becomes
  * zeroes, of the same length, so that the tree keeps its size and nothing in it moves, and
