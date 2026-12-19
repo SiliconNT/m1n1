@@ -663,8 +663,8 @@ static int display_set_bgra(void)
     if (ret < 0)
         return ret;
 
-    /* What iBoot has drawn is in the old format */
-    fb_clear_direct();
+    /* What iBoot has drawn is in the old format: its logo stays on the screen */
+    fb_convert_direct();
 
     // See display_configure()
     mdelay(150);
