@@ -85,8 +85,6 @@ static void hv_stat_read_clusters(void)
     int node = adt_path_offset(adt, "/cpus");
 
     nr_clusters = 0;
-    if (node < 0)
-        return;
 
     ADT_FOREACH_CHILD(adt, node)
     {
@@ -98,7 +96,7 @@ static void hv_stat_read_clusters(void)
         for (i = 0; i < nr_clusters; i++)
             if (clusters[i].acc_impl == reg[0])
                 break;
-        if (i < nr_clusters || nr_clusters == smp_max_cpus)
+        if (i < nr_clusters)
             continue;
         clusters[nr_clusters].acc_impl = reg[0];
         clusters[nr_clusters].pstate = read64(reg[0] + ACC_IMPL_TO_PSTATE);
