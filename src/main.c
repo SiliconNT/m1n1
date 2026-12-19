@@ -175,16 +175,12 @@ void m1n1_main(void)
     display_shutdown(DCP_SLEEP_IF_EXTERNAL);
     // On idevice we need to always clear, because otherwise it looks scuffed on white devices
     /*
-     * SiliconNT: iBoot's logo stays on the screen, m1n1 draws none of its own (SiliconNT
-     * docs/design/display.md); what m1n1 prints goes beside it. fb_init() also keeps a copy of
-     * iBoot's logo, which the loader hands to the firmware (fb_boot_logo()).
+     * SiliconNT: the screen stays as iBoot left it, with no logo and no console of m1n1's
+     * (SiliconNT docs/design/display.md). What m1n1 prints comes onto it once m1n1 goes to the
+     * proxy (run_actions()) or stops its guest (hv_take_screen()). fb_init() also keeps a copy
+     * of iBoot's logo, which the loader hands to the firmware (fb_boot_logo()).
      */
     fb_init(!is_mac);
-#ifdef FB_SILENT_MODE
-    fb_set_active(!cur_boot_args.video.display);
-#else
-    fb_set_active(true);
-#endif
 #endif
 
     cpufreq_fixup();
