@@ -42,7 +42,8 @@ extern const u8 hv_sprr_vectors[SZ_16K];
 static_assert(HV_VREG_MAX - 1 <= FIELD_GET(HV_HVC_SYSREG_VREG, HV_HVC_SYSREG_VREG),
               "Virtual register IDs must fit in the HVC immediate");
 
-static struct hv_sprr_cpu hv_sprr_cpus[MAX_CPUS];
+/* smp_max_cpus of them, from hv_sprr_init(): none without SPTM_EMULATION */
+static struct hv_sprr_cpu *hv_sprr_cpus;
 static struct hv_sprr_shadow sprr_shadows[SPRR_N_CACHED_SHADOWS];
 static u32 sprr_lru_clock;
 
@@ -765,9 +766,9 @@ static void sprr_set_cur_shadow(struct hv_sprr_cpu *cpu, int ttbr_idx, struct hv
         return;
 
     if (cpu->cur[ttbr_idx])
-        cpu->cur[ttbr_idx]->active &= ~BIT(smp_id());
+        cpu->cur[ttbr_idx]->holders--;
     if (sh)
-        sh->active |= BIT(smp_id());
+        sh->holders++;
 
     cpu->cur[ttbr_idx] = sh;
 }
@@ -823,7 +824,7 @@ static struct hv_sprr_shadow *sprr_get_shadow(struct exc_info *ctx, struct hv_sp
             sh->lru = ++sprr_lru_clock;
             return sh;
         }
-        if (sh->active)
+        if (sh->holders)
             continue;
         if (!slot || (slot->guest_ttbr && sh->lru < slot->lru))
             slot = sh;
@@ -1048,7 +1049,7 @@ static void sprr_drop_asid(u64 asid)
     for (int i = 0; i < SPRR_N_CACHED_SHADOWS; i++) {
         struct hv_sprr_shadow *sh = &sprr_shadows[i];
 
-        if (!sh->guest_ttbr || sh->active)
+        if (!sh->guest_ttbr || sh->holders)
             continue;
         if (FIELD_GET(TTBR_ASID, sh->guest_ttbr) != asid)
             continue;
@@ -1688,10 +1689,12 @@ static bool hv_sprr_emulate_sysreg(struct exc_info *ctx, u32 vreg, bool is_read,
 bool hv_sprr_handle_eret(struct exc_info *ctx, bool locked)
 {
     struct hv_sprr_cpu *cpu = hv_sprr_this();
-    struct hv_sprr_exc_regs *regs = &cpu->exc[cpu->context];
 
     if (hv_sptm_mode != SPTM_EMULATION)
         return false;
+
+    struct hv_sprr_exc_regs *regs = &cpu->exc[cpu->context];
+
     if (!cpu->mmu->sprr_en)
         return false;
     if (FIELD_GET(ESR_ISS, ctx->esr) != 0)
@@ -1867,7 +1870,9 @@ void hv_sprr_init(void)
 {
     if (hv_sptm_mode != SPTM_EMULATION)
         return;
-    for (int i = 0; i < MAX_CPUS; i++)
+    if (!hv_sprr_cpus)
+        hv_sprr_cpus = calloc(smp_max_cpus, sizeof(*hv_sprr_cpus));
+    for (int i = 0; i < smp_max_cpus; i++)
         sprr_init_cpu(i);
     if (hv_map_hw_ro((u64)hv_sprr_vectors, (u64)hv_sprr_vectors, SZ_16K) < 0)
         panic("hv_sprr: cannot map vector page");

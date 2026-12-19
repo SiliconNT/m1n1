@@ -404,6 +404,9 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_SMP_START_SECONDARY:
             reply->retval = smp_start_secondary(request->args[0]);
             break;
+        case P_SMP_MAX_CPUS:
+            reply->retval = smp_max_cpus;
+            break;
 
         case P_HEAPBLOCK_ALLOC:
             reply->retval = (u64)heapblock_alloc(request->args[0]);
@@ -583,13 +586,13 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             reply->retval = hv_aicmap((struct hv_aicmap *)request->args[0]);
             break;
         case P_HV_STARTED_CPUS:
-            reply->retval = hv_get_started_cpus();
+            reply->retval = hv_get_started_cpus(request->args[0]);
             break;
         case P_HV_CPU_ENTRY_COUNT:
             reply->retval = hv_cpu_entry_count(request->args[0]);
             break;
         case P_HV_CPUMAP:
-            reply->retval = hv_cpumap((struct hv_cpumap *)request->args[0]);
+            reply->retval = hv_cpumap((struct hv_cpumap *)request->args[0], request->args[1]);
             break;
 
         case P_FB_INIT:

@@ -158,12 +158,17 @@ void m1n1_main(void)
     if ((lp_sip0 & CSR_UNAUTHENTICATED_ROOT) || USE_DEBUG_USB)
         usb_enable_debugusb();
 
+    /*
+     * Before anything that keeps something for each CPU, and before mmu_init(), which maps what
+     * it has CPUs share uncached (src/smp.c)
+     */
+    smp_init();
+    breadcrumbs_init();
     if (supports_gxf())
         gxf_init();
     mcc_init();
     mmu_init();
     aic_init();
-    smp_init();
 #endif
     wdt_disable();
 #ifndef BRINGUP

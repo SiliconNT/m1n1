@@ -126,23 +126,28 @@ struct hv_aicmap {
  */
 int hv_aicmap(struct hv_aicmap *map);
 /*
- * The MPIDR of each core: the k-th is the low 24 bits of MPIDR_EL1 as the core whose "cpu-id"
- * in the device tree is k has read it itself (smp_get_mpidr()), 0 if there is no such core. The
- * count is the highest "cpu-id" + 1.
- * Only the firmware is handed this table, version 1: the version, the count, the MPIDRs, each
- * 32 bits (SiliconNT docs/design/firmware.md, "核心的 MPIDR 表").
+ * What each core has read itself when it came up in m1n1: the k-th entry is that of the core
+ * whose "cpu-id" in the device tree is k, the low 24 bits of its MPIDR_EL1 (smp_get_mpidr())
+ * and the low 32 bits of its CLIDR_EL1 (smp_get_clidr()), both 0 if there is no such core. The
+ * count is the highest "cpu-id" + 1, smp_max_cpus.
+ * Only the firmware is handed this table, version 2: the version, the count, the entries, in
+ * units of 32 bits, little-endian (SiliconNT docs/design/firmware.md, "核心的 MPIDR 表").
  */
-#define HV_CPUMAP_VERSION 1
+#define HV_CPUMAP_VERSION 2
 struct hv_cpumap {
     u32 version;
     u32 count;
-    u32 mpidr[MAX_CPUS];
+    struct hv_cpumap_entry {
+        u32 mpidr;
+        u32 clidr;
+    } cpu[];
 };
 /*
- * Writes the table to map and returns its size in bytes. For after hv_init(), which has every
- * core come into EL2: a core that has not run m1n1 has no MPIDR here.
+ * Writes the table to map, which has room for room bytes, and returns its size in bytes; -1
+ * after printing why if it does not fit there. For after hv_init(), which has every core come
+ * into EL2: a core that has not run m1n1 has 0 here.
  */
-int hv_cpumap(struct hv_cpumap *map);
+int hv_cpumap(struct hv_cpumap *map, u64 room);
 
 /* AIC events through tracing the MMIO event address */
 bool hv_trace_irq(u32 type, u32 num, u32 count, u32 flags);
@@ -282,6 +287,7 @@ int hv_lock_owner(void);
 u64 hv_lock_wait_began(int cpu);
 
 /* Exceptions */
+void hv_exc_init(void);
 void hv_exc_init_cpu(int cpu);
 void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type, void *extra);
 void hv_maybe_switch_cpu(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type,
@@ -342,7 +348,8 @@ void hv_leave_guest(void) __attribute__((noreturn));
 bool hv_is_leaving(void);
 void hv_rendezvous(void);
 bool hv_rendezvous_try(void);
-u64 hv_get_started_cpus(void);
+u64 hv_get_started_cpus(int first);
+void hv_set_in_guest(int cpu, bool in);
 int hv_lead_cpu(void);
 bool hv_switch_cpu(int cpu);
 bool hv_pin_cpu(int cpu);

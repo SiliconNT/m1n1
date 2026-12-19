@@ -7,6 +7,7 @@
 #include "gxf.h"
 #include "hv_sprr.h"
 #include "iodev.h"
+#include "malloc.h"
 #include "smp.h"
 #include "string.h"
 #include "uart.h"
@@ -25,7 +26,8 @@ struct hv_pcpu_data {
     u64 mdscr;
 } ALIGNED(64);
 
-struct hv_pcpu_data pcpu[MAX_CPUS];
+/* smp_max_cpus of them, from hv_exc_init() */
+static struct hv_pcpu_data *pcpu;
 
 void hv_gexit(void);
 void hv_report(void);
@@ -33,7 +35,6 @@ void hv_report(void);
 static u64 stolen_time = 0;
 static u64 exc_entry_time;
 
-extern u64 hv_cpus_in_guest;
 extern int hv_pinned_cpu;
 extern int hv_want_cpu;
 
@@ -163,6 +164,15 @@ void hv_exc_proxy(struct exc_info *ctx, uartproxy_boot_reason_t reason, u32 type
      * to the guest.
      */
     hv_maybe_switch_cpu(ctx, reason, type, extra);
+}
+
+/* At the first hv_init(), before any core takes an exception from the guest */
+void hv_exc_init(void)
+{
+    if (pcpu)
+        return;
+    pcpu = memalign(64, smp_max_cpus * sizeof(*pcpu));
+    memset(pcpu, 0, smp_max_cpus * sizeof(*pcpu));
 }
 
 /*
@@ -496,7 +506,7 @@ static bool hv_handle_msr(struct exc_info *ctx, u64 iss)
         case SYSREG_ISS(SYS_IMP_APL_IPI_RR_LOCAL_EL1): {
             assert(!is_read);
             u64 mpidr = (regs[rt] & 0xff) | (mrs(MPIDR_EL1) & 0xffff00);
-            for (int i = 0; i < MAX_CPUS; i++)
+            for (int i = 0; i < smp_max_cpus; i++)
                 if (mpidr == smp_get_mpidr(i)) {
                     pcpu[i].ipi_queued = true;
                     msr(SYS_IMP_APL_IPI_RR_LOCAL_EL1, regs[rt]);
@@ -507,7 +517,7 @@ static bool hv_handle_msr(struct exc_info *ctx, u64 iss)
         case SYSREG_ISS(SYS_IMP_APL_IPI_RR_GLOBAL_EL1):
             assert(!is_read);
             u64 mpidr = (regs[rt] & 0xff) | ((regs[rt] & 0xff0000) >> 8);
-            for (int i = 0; i < MAX_CPUS; i++) {
+            for (int i = 0; i < smp_max_cpus; i++) {
                 if (mpidr == (smp_get_mpidr(i) & 0xffff)) {
                     pcpu[i].ipi_queued = true;
                     msr(SYS_IMP_APL_IPI_RR_GLOBAL_EL1, regs[rt]);
@@ -549,7 +559,7 @@ static void hv_get_context(struct exc_info *ctx)
 
 static void hv_exc_entry(void)
 {
-    __atomic_and_fetch(&hv_cpus_in_guest, ~BIT(smp_id()), __ATOMIC_ACQUIRE);
+    hv_set_in_guest(smp_id(), false);
     hv_lock();
 
     /*
@@ -582,7 +592,7 @@ static void hv_exc_exit(struct exc_info *ctx)
      * go on into the guest without being seen. If it leaves the guest instead, it takes itself out
      * again before it waits for the lock (hv_start(), hv_enter_secondary()).
      */
-    __atomic_or_fetch(&hv_cpus_in_guest, BIT(smp_id()), __ATOMIC_ACQUIRE);
+    hv_set_in_guest(smp_id(), true);
     hv_unlock();
     hv_maybe_exit();
 

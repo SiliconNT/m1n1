@@ -15,7 +15,9 @@
 #include "hv.h"
 #include "assert.h"
 #include "cpu_regs.h"
+#include "malloc.h"
 #include "smp.h"
+#include "string.h"
 #include "utils.h"
 
 struct hv_lock_node {
@@ -28,7 +30,8 @@ static struct {
     int owner; // the core that has the lock, -1 when none has it
 } big_lock ALIGNED(64) = {0, -1};
 
-static struct hv_lock_node nodes[MAX_CPUS];
+/* smp_max_cpus of them, as lock_wait, from the first hv_lock_init() */
+static struct hv_lock_node *nodes;
 
 /*
  * How long each core waited for the lock, since hv_init(). Written only by its own core; the
@@ -41,7 +44,7 @@ struct hv_lock_wait {
     u64 since;   // when the wait going on now began, 0 when the core is not waiting
 } ALIGNED(64);
 
-static struct hv_lock_wait lock_wait[MAX_CPUS];
+static struct hv_lock_wait *lock_wait;
 
 /*
  * How long a core waits for the lock before it calls stuck(), unless the core that has it holds
@@ -59,7 +62,12 @@ static bool held_long;
 /* On the boot core, from hv_init(), before any core is in the guest */
 void hv_lock_init(void)
 {
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++)
+    if (!nodes) {
+        nodes = memalign(64, smp_max_cpus * sizeof(*nodes));
+        memset(nodes, 0, smp_max_cpus * sizeof(*nodes));
+        lock_wait = memalign(64, smp_max_cpus * sizeof(*lock_wait));
+    }
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++)
         lock_wait[cpu] = (struct hv_lock_wait){0};
 }
 
@@ -229,7 +237,7 @@ void hv_lock_report(void)
 {
     u64 freq = mrs(CNTFRQ_EL0);
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         struct hv_lock_wait *w = &lock_wait[cpu];
 
         if (!w->takes)

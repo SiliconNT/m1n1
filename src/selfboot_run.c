@@ -272,7 +272,10 @@ static int selfboot_enter(struct selfboot_layout *l, enum hv_host host)
      * The table of the MPIDRs of the cores: P_HV_CPUMAP, in load_firmware(). Every core has read
      * its own by now, and the device tree of the guest is still m1n1's to write
      */
-    l->cpumap_size = hv_cpumap((struct hv_cpumap *)l->cpumap);
+    int cpumap_size = hv_cpumap((struct hv_cpumap *)l->cpumap, SELFBOOT_CPUMAP_SIZE);
+    if (cpumap_size < 0)
+        return selfboot_give_back(usage, host);
+    l->cpumap_size = cpumap_size;
     if (selfboot_adt_cpumap((void *)l->adt_base, l) < 0)
         return selfboot_give_back(usage, host);
 

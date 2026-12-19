@@ -43,7 +43,9 @@
 #include "aic.h"
 #include "aic_regs.h"
 #include "cpu_regs.h"
+#include "malloc.h"
 #include "smp.h"
+#include "string.h"
 #include "utils.h"
 
 /*
@@ -161,7 +163,8 @@ struct hv_vgic_pcpu {
     bool spi_left; // SPIs for this core are waiting for a list register
 } ALIGNED(64);
 
-static struct hv_vgic_pcpu vgic_pcpu[MAX_CPUS];
+/* smp_max_cpus of them, from the first hv_vgic_init() */
+static struct hv_vgic_pcpu *vgic_pcpu;
 
 /* SPIs. The first word of each array, and the first 32 bytes, belong to SGIs and PPIs. */
 static struct {
@@ -201,7 +204,7 @@ enum vgic_line {
 /* Of the k-th line of the table. Only changed with the big hypervisor lock held. */
 static u8 vgic_lines[HV_AICMAP_MAX];
 
-extern bool hv_started_cpus[MAX_CPUS];
+extern bool *hv_started_cpus;
 
 /* Whether the guest runs on a core. That changes while others look: CPU_ON and CPU_OFF. */
 static bool vgic_started(int cpu)
@@ -342,7 +345,7 @@ static void vgic_init_global(void)
         vgic_store(vgic_dist.priority[i], 0);
     }
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         struct hv_vgic_pcpu *p = &vgic_pcpu[cpu];
 
         /*
@@ -427,6 +430,10 @@ void hv_vgic_stop(void)
 /* hv_init(), on the boot core, before the guest is entered anywhere */
 void hv_vgic_init(void)
 {
+    if (!vgic_pcpu) {
+        vgic_pcpu = memalign(64, smp_max_cpus * sizeof(*vgic_pcpu));
+        memset(vgic_pcpu, 0, smp_max_cpus * sizeof(*vgic_pcpu));
+    }
     vgic_init_global();
     hv_vgic_init_cpu();
 }
@@ -641,7 +648,7 @@ static void vgic_kick_all(void)
 {
     int self = smp_id();
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++)
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++)
         if (cpu == self || vgic_started(cpu))
             vgic_kick(cpu);
 }
@@ -771,7 +778,7 @@ void hv_vgic_send_sgi(u64 val)
 
     VGIC_PERCPU(sgi_writes)++;
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         /* The PEs of the guest's system are the cores it runs on */
         if (!vgic_started(cpu))
             continue;
@@ -1427,7 +1434,7 @@ static bool vgic_redist_hook(struct exc_info *ctx, u64 addr, u64 *val, bool writ
 /* What each core the guest ran on did, for the log. Called with the hypervisor lock held. */
 void hv_vgic_report(void)
 {
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         struct hv_vgic_pcpu *p = &vgic_pcpu[cpu];
 
         if (!p->injected && !p->sgi_writes && !p->maintenance && !p->forwarded && !p->late &&

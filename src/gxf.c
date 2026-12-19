@@ -13,12 +13,18 @@ uint64_t gxf_enter(void *func, uint64_t a, uint64_t b, uint64_t c, uint64_t d);
 
 void _gxf_init(void *gl2_stack, void *gl1_stack);
 
-u8 *gl1_stack[MAX_CPUS];
-u8 *gl2_stack[MAX_CPUS];
+/* The GL stacks of each CPU, smp_max_cpus slots from the first gxf_init(), after smp_init() */
+static u8 **gl1_stack;
+static u8 **gl2_stack;
 
 void gxf_init(void)
 {
     int cpu = smp_id();
+
+    if (!gl2_stack) {
+        gl1_stack = calloc(smp_max_cpus, sizeof(*gl1_stack));
+        gl2_stack = calloc(smp_max_cpus, sizeof(*gl2_stack));
+    }
 
     if (!gl2_stack[cpu])
         gl2_stack[cpu] = memalign(0x4000, GL_STACK_SIZE);

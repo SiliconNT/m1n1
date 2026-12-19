@@ -5,6 +5,7 @@
 #include "adt.h"
 #include "hv.h"
 #include "hv_sprr.h"
+#include "malloc.h"
 #include "smp.h"
 #include "utils.h"
 
@@ -13,11 +14,11 @@ struct power_control {
 };
 
 #define CPU_CONTROL_OFFSET 0x9000UL
-static struct power_control cpu_control[MAX_CPUS * 2];
+static struct power_control *cpu_control; // 2 * smp_max_cpus, from hv_cpu_power_init()
 static u32 cpu_control_count;
 
 /*
- * Each CPU belongs to a cluster so there will never be more than MAX_CPUs here.
+ * Each CPU belongs to a cluster so there will never be more than smp_max_cpus here.
  * For the cluster controls there are three offsets that directly trigger an
  * SError and 12 additional offsets which are all 0x10 apart that seem to cause
  * delayed SErrors. No idea what any of this does but ignoring writes and just
@@ -27,7 +28,7 @@ static u32 cpu_control_count;
 #define CPM_SERROR_1   0x8008
 #define CPM_SERROR_2   0x40f8
 #define CPM_SLOT_COUNT 12
-static struct power_control cpm_control[MAX_CPUS][3 + CPM_SLOT_COUNT];
+static struct power_control (*cpm_control)[3 + CPM_SLOT_COUNT];
 static u32 cpm_control_count;
 
 static bool power_control_hook(struct power_control *control, u32 count, u64 ipa, u64 *val,
@@ -78,10 +79,14 @@ bool hv_cpu_power_init(void)
     if (hv_sptm_mode != SPTM_EMULATION)
         return true;
 
+    if (!cpu_control) {
+        cpu_control = malloc(2 * smp_max_cpus * sizeof(*cpu_control));
+        cpm_control = malloc(smp_max_cpus * sizeof(*cpm_control));
+    }
     cpu_control_count = 0;
     cpm_control_count = 0;
-    memset(cpu_control, 0, sizeof(cpu_control));
-    memset(cpm_control, 0, sizeof(cpm_control));
+    memset(cpu_control, 0, 2 * smp_max_cpus * sizeof(*cpu_control));
+    memset(cpm_control, 0, smp_max_cpus * sizeof(*cpm_control));
 
     int node = adt_path_offset(adt, "/cpus");
     if (node < 0)
@@ -92,7 +97,7 @@ bool hv_cpu_power_init(void)
         u64 reg[2];
         if (ADT_GETPROP_ARRAY(adt, node, "cpu-impl-reg", reg) != sizeof(reg))
             return false;
-        if (cpu_control_count == ARRAY_SIZE(cpu_control))
+        if (cpu_control_count == 2 * (u32)smp_max_cpus)
             return false;
 
         cpu_control[cpu_control_count++] =

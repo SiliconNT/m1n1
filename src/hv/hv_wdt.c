@@ -20,7 +20,7 @@ static u64 cpu_dbg_base = 0;
 void hv_do_panic(void)
 {
     printf("Breadcrumbs:\n");
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         char crumbs[9];
 
         if (cpu > 0 && !smp_is_alive(cpu))
@@ -51,7 +51,7 @@ void hv_wdt_bark(void)
     uart_puts("HV watchdog: bark!");
 
     uart_printf("Breadcrumbs: ");
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++) {
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++) {
         char crumbs[9];
 
         if (cpu > 0 && !smp_is_alive(cpu))

@@ -47,6 +47,7 @@
  */
 
 #include "hv.h"
+#include "malloc.h"
 #include "smp.h"
 #include "utils.h"
 
@@ -100,7 +101,7 @@ static struct pmu_cpu {
     u64 selr;
     u64 userenr;
     u64 ccfiltr;
-} pmu_cpu[MAX_CPUS];
+} *pmu_cpu; // smp_max_cpus of them, from the first hv_pmu_init()
 
 static struct {
     u64 pages;   // pages scanned
@@ -126,7 +127,9 @@ void hv_pmu_init_cpu(int cpu)
 
 void hv_pmu_init(void)
 {
-    for (int i = 0; i < MAX_CPUS; i++)
+    if (!pmu_cpu)
+        pmu_cpu = calloc(smp_max_cpus, sizeof(*pmu_cpu));
+    for (int i = 0; i < smp_max_cpus; i++)
         hv_pmu_init_cpu(i);
     pmu_stats.pages = 0;
     pmu_stats.patched = 0;

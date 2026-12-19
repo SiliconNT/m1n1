@@ -192,6 +192,7 @@ hv_enter_guest:
 
     mrs x7, tpidr_el2
     ldr x6, =hv_saved_sp
+    ldr x6, [x6] // the array, one for each CPU
     mov x8, sp
     str x8, [x6, x7, LSL #3]
 
@@ -208,6 +209,7 @@ hv_enter_guest:
 hv_exit_guest:
     mrs x7, tpidr_el2
     ldr x6, =hv_saved_sp
+    ldr x6, [x6]
     ldr x5, [x6, x7, LSL #3]
     mov sp, x5
 

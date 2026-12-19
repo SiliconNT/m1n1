@@ -575,20 +575,22 @@ static int dt_set_cpus(void)
     if (cpus < 0)
         bail("FDT: /cpus node not found in devtree\n");
 
-    uint32_t *pruned_phandles = calloc(MAX_CPUS, sizeof(uint32_t));
+    int node, cpu = 0;
+    size_t subnodes = 0;
+    for (node = fdt_first_subnode(dt, cpus); node >= 0; node = fdt_next_subnode(dt, node))
+        subnodes++;
+
+    /* Any CPU node may be pruned, one m1n1 has no CPU for as well */
+    uint32_t *pruned_phandles = calloc(subnodes, sizeof(uint32_t));
     size_t pruned = 0;
     if (!pruned_phandles)
         bail("FDT: out of memory\n");
 
     /* Prune CPU nodes */
-    int node, cpu = 0;
     for (node = fdt_first_subnode(dt, cpus); node >= 0;) {
         const char *name = fdt_get_name(dt, node, NULL);
         if (strncmp(name, "cpu@", 4))
             goto next_node;
-
-        if (cpu > MAX_CPUS)
-            bail_cleanup("Maximum number of CPUs exceeded, consider increasing MAX_CPUS\n");
 
         const fdt64_t *prop = fdt_getprop(dt, node, "reg", NULL);
         if (!prop)

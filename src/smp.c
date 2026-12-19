@@ -5,6 +5,8 @@
 #include "aic.h"
 #include "aic_regs.h"
 #include "cpu_regs.h"
+#include "heapblock.h"
+#include "malloc.h"
 #include "memory.h"
 #include "pmgr.h"
 #include "soc.h"
@@ -34,6 +36,7 @@ struct spin_table {
     u64 target;
     u64 args[4];
     u64 retval;
+    u64 clidr; // CLIDR_EL1 as the CPU has read it, with mpidr
 };
 
 void *_reset_stack SMP_SHARED;
@@ -43,15 +46,11 @@ void *_reset_stack_el1 SMP_SHARED;
 u8 dummy_stack[DUMMY_STACK_SIZE];     // Highest EL
 u8 dummy_stack_el1[DUMMY_STACK_SIZE]; // EL1 stack if EL3 exists
 
-u8 secondary_stacks[MAX_CPUS][SECONDARY_STACK_SIZE] ALIGNED(0x4000);
 u8 secondary_stacks_el3[MAX_EL3_CPUS][SECONDARY_STACK_SIZE] ALIGNED(0x4000);
 
 static bool wfe_mode SMP_SHARED = false;
 
 static int target_cpu SMP_SHARED;
-static int cpu_nodes[MAX_CPUS];
-static int cpus_beyond; // cores of the device tree that cpu_nodes has no room for
-static struct spin_table spin_table[MAX_CPUS] SMP_SHARED;
 
 struct cpu_info {
     bool valid;
@@ -63,7 +62,6 @@ struct cpu_info {
 
 static bool smp_initialized = false;
 static u64 cpu_start_base;
-static struct cpu_info cpu_info[MAX_CPUS];
 
 // Used from start.S to find the correct stack after the first entry
 struct smp_reset_stack {
@@ -71,9 +69,22 @@ struct smp_reset_stack {
     u64 stack;
 };
 
-struct smp_reset_stack smp_reset_stacks[MAX_CPUS] SMP_SHARED = {
-    [0 ... MAX_CPUS - 1] = {.mpidr = ~0ULL, .stack = 0},
-};
+/*
+ * The per-CPU state below has smp_max_cpus slots and comes from the heap, in smp_init(). That
+ * runs before mmu_init() and before any other CPU runs m1n1, and none of these pointers changes
+ * after: a CPU that reads them with its MMU off, as start.S does, finds them in memory.
+ *
+ * What CPUs share while some of them run with the MMU off and others with it on, smp_reset_stacks
+ * and the spin tables, is in pages of its own, from shared_base for shared_size bytes. mmu_init()
+ * maps them as it maps .data.smp_shared, never through the caches (smp_shared_heap()).
+ */
+int smp_max_cpus;
+static u8 *secondary_stacks; // SECONDARY_STACK_SIZE for each CPU
+static int *cpu_nodes;
+static struct cpu_info *cpu_info;
+struct smp_reset_stack *smp_reset_stacks;
+static struct spin_table *spin_table;
+static u64 shared_base, shared_size;
 
 extern u8 _vectors_start[0];
 extern u8 _stack_bot[0];
@@ -100,14 +111,14 @@ void smp_secondary_entry(void)
 
     // target_cpu identifies us during the initial start handshake, but may
     // be stale on an RVBAR re-entry after deep wfi
-    for (int i = 0; i < MAX_CPUS; i++) {
+    for (int i = 0; i < smp_max_cpus; i++) {
         if (smp_reset_stacks[i].mpidr == mpidr) {
             index = i;
             break;
         }
     }
 
-    smp_reset_stacks[index].stack = (u64)secondary_stacks[index] + SECONDARY_STACK_SIZE;
+    smp_reset_stacks[index].stack = (u64)smp_secondary_stack(index) + SECONDARY_STACK_SIZE;
     smp_reset_stacks[index].mpidr = mpidr;
     sysop("dsb sy");
 
@@ -121,6 +132,7 @@ void smp_secondary_entry(void)
     printf("  Index: %d (table: %p)\n\n", index, me);
 
     me->mpidr = mpidr;
+    me->clidr = mrs(CLIDR_EL1);
 
     sysop("dmb sy");
     me->flag++;
@@ -187,9 +199,6 @@ static void smp_start_cpu(int index, const struct cpu_info *cpu)
 {
     int i;
 
-    if (index >= MAX_CPUS)
-        return;
-
     if (has_el3() && index >= MAX_EL3_CPUS)
         return;
 
@@ -208,10 +217,10 @@ static void smp_start_cpu(int index, const struct cpu_info *cpu)
 
     target_cpu = index;
     if (has_el3()) {
-        _reset_stack = secondary_stacks_el3[index] + SECONDARY_STACK_SIZE; // EL3
-        _reset_stack_el1 = secondary_stacks[index] + SECONDARY_STACK_SIZE; // EL1
+        _reset_stack = secondary_stacks_el3[index] + SECONDARY_STACK_SIZE;    // EL3
+        _reset_stack_el1 = smp_secondary_stack(index) + SECONDARY_STACK_SIZE; // EL1
     } else
-        _reset_stack = secondary_stacks[index] + SECONDARY_STACK_SIZE;
+        _reset_stack = smp_secondary_stack(index) + SECONDARY_STACK_SIZE;
 
     sysop("dsb sy");
 
@@ -248,9 +257,6 @@ static void smp_start_cpu(int index, const struct cpu_info *cpu)
 static void smp_stop_cpu(int index, const struct cpu_info *cpu, bool deep_sleep)
 {
     int i;
-
-    if (index >= MAX_CPUS)
-        return;
 
     if (!spin_table[index].flag)
         return;
@@ -295,10 +301,64 @@ static void smp_stop_cpu(int index, const struct cpu_info *cpu, bool deep_sleep)
     }
 }
 
+/* The index of a CPU node of /cpus: its "cpu-id", or its "reg" where it has none. -1 if neither. */
+static int cpu_node_index(int node)
+{
+    u32 cpu_id;
+
+    if (ADT_GETPROP(adt, node, "cpu-id", &cpu_id) < 0)
+        if (ADT_GETPROP(adt, node, "reg", &cpu_id) < 0)
+            return -1;
+    return cpu_id;
+}
+
+/* smp_max_cpus from the CPU nodes of /cpus, and the per-CPU state for that many (see above) */
+static void smp_alloc(int cpus)
+{
+    size_t page = get_page_size();
+    int node = cpus;
+
+    ADT_FOREACH_CHILD(adt, node)
+    {
+        int index = cpu_node_index(node);
+
+        if (index >= smp_max_cpus)
+            smp_max_cpus = index + 1;
+    }
+
+    secondary_stacks = heapblock_alloc_aligned(smp_max_cpus * SECONDARY_STACK_SIZE, SZ_16K);
+    cpu_nodes = calloc(smp_max_cpus, sizeof(*cpu_nodes));
+    cpu_info = calloc(smp_max_cpus, sizeof(*cpu_info));
+
+    shared_size = ALIGN_UP(smp_max_cpus * (sizeof(*smp_reset_stacks) + sizeof(*spin_table)), page);
+    shared_base = (u64)heapblock_alloc_aligned(shared_size, page);
+    memset((void *)shared_base, 0, shared_size);
+    smp_reset_stacks = (void *)shared_base;
+    spin_table = (void *)(shared_base + smp_max_cpus * sizeof(*smp_reset_stacks));
+    for (int i = 0; i < smp_max_cpus; i++)
+        smp_reset_stacks[i].mpidr = ~0ULL;
+
+    printf("SMP: room for CPUs 0 .. %d\n", smp_max_cpus - 1);
+}
+
+/* The pages of smp_reset_stacks and the spin tables, for mmu_init(): none before smp_init() */
+void smp_shared_heap(u64 *base, u64 *size)
+{
+    *base = shared_base;
+    *size = shared_size;
+}
+
 int smp_init(void)
 {
     if (smp_initialized)
         return 0;
+
+    int node = adt_path_offset(adt, "/cpus");
+    if (node < 0) {
+        printf("Error getting /cpus node\n");
+        return -1;
+    }
+    smp_alloc(node);
 
     int pmgr_path[8];
     u64 pmgr_reg;
@@ -318,16 +378,6 @@ int smp_init(void)
         printf("Error getting /arm-io node\n");
         return -1;
     }
-
-    int node = adt_path_offset(adt, "/cpus");
-    if (node < 0) {
-        printf("Error getting /cpus node\n");
-        return -1;
-    }
-
-    memset(cpu_nodes, 0, sizeof(cpu_nodes));
-    memset(cpu_info, 0, sizeof(cpu_info));
-    cpus_beyond = 0;
 
     switch (chip_id) {
         case S5L8960X:
@@ -382,19 +432,10 @@ int smp_init(void)
 
     ADT_FOREACH_CHILD(adt, node)
     {
-        u32 cpu_id;
+        int index = cpu_node_index(node);
 
-        if (ADT_GETPROP(adt, node, "cpu-id", &cpu_id) < 0)
-            if (ADT_GETPROP(adt, node, "reg", &cpu_id) < 0)
-                continue;
-
-        if (cpu_id >= MAX_CPUS) {
-            printf("cpu-id %d exceeds max CPU count %d: increase MAX_CPUS\n", cpu_id, MAX_CPUS);
-            cpus_beyond++;
-            continue;
-        }
-
-        cpu_nodes[cpu_id] = node;
+        if (index >= 0)
+            cpu_nodes[index] = node;
     }
 
     /* The boot cpu id never changes once set */
@@ -402,7 +443,7 @@ int smp_init(void)
         /* Figure out which CPU we are on by seeing which CPU is running */
 
         /* This seems silly but it's what XNU does */
-        for (int i = 0; i < MAX_CPUS; i++) {
+        for (int i = 0; i < smp_max_cpus; i++) {
             int cpu_node = cpu_nodes[i];
             if (!cpu_node)
                 continue;
@@ -428,11 +469,12 @@ int smp_init(void)
     }
 
     spin_table[boot_cpu_idx].mpidr = mrs(MPIDR_EL1) & 0xFFFFFF;
+    spin_table[boot_cpu_idx].clidr = mrs(CLIDR_EL1);
     smp_reset_stacks[boot_cpu_idx].stack = (u64)_stack_bot;
     smp_reset_stacks[boot_cpu_idx].mpidr = spin_table[boot_cpu_idx].mpidr;
     sysop("dsb sy");
 
-    for (int i = 0; i < MAX_CPUS; i++) {
+    for (int i = 0; i < smp_max_cpus; i++) {
         int cpu_node = cpu_nodes[i];
 
         if (!cpu_node)
@@ -485,7 +527,7 @@ void smp_start_secondaries(void)
     if (!smp_initialized)
         return;
 
-    for (int i = 0; i < MAX_CPUS; i++) {
+    for (int i = 0; i < smp_max_cpus; i++) {
         struct cpu_info *cpu = &cpu_info[i];
 
         if (!cpu->valid)
@@ -551,7 +593,7 @@ void smp_stop_secondaries(bool deep_sleep)
 
     smp_set_wfe_mode(true);
 
-    for (int i = 0; i < MAX_CPUS; i++) {
+    for (int i = 0; i < smp_max_cpus; i++) {
         struct cpu_info *cpu = &cpu_info[i];
 
         if (!cpu->valid || i == boot_cpu_idx)
@@ -563,7 +605,7 @@ void smp_stop_secondaries(bool deep_sleep)
 
 void smp_send_ipi(int cpu)
 {
-    if (cpu >= MAX_CPUS)
+    if (cpu >= smp_max_cpus)
         return;
 
     u64 mpidr = spin_table[cpu].mpidr;
@@ -591,7 +633,7 @@ bool smp_call4(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3)
  */
 bool smp_call4_until(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3, u64 deadline)
 {
-    if (cpu >= MAX_CPUS)
+    if (cpu >= smp_max_cpus)
         return false;
 
     struct spin_table *target = &spin_table[cpu];
@@ -628,7 +670,7 @@ bool smp_call4_until(int cpu, void *func, u64 arg0, u64 arg1, u64 arg2, u64 arg3
 
 u64 smp_wait(int cpu)
 {
-    if (cpu >= MAX_CPUS)
+    if (cpu >= smp_max_cpus)
         return 0;
 
     smp_wait_until(cpu, SMP_NO_DEADLINE);
@@ -653,7 +695,7 @@ void smp_set_wfe_mode(bool new_mode)
     wfe_mode = new_mode;
     sysop("dsb sy");
 
-    for (int cpu = 0; cpu < MAX_CPUS; cpu++)
+    for (int cpu = 0; cpu < smp_max_cpus; cpu++)
         if (cpu != boot_cpu_idx && smp_is_alive(cpu))
             smp_send_ipi(cpu);
 
@@ -662,7 +704,7 @@ void smp_set_wfe_mode(bool new_mode)
 
 bool smp_is_alive(int cpu)
 {
-    if (cpu >= MAX_CPUS)
+    if (cpu >= smp_max_cpus)
         return false;
 
     return spin_table[cpu].flag;
@@ -696,28 +738,34 @@ u64 smp_current_call(int cpu)
 /* Whether the device tree has this CPU, running or not */
 bool smp_has_cpu(int cpu)
 {
-    return cpu >= 0 && cpu < MAX_CPUS && cpu_nodes[cpu];
-}
-
-/* How many CPUs the device tree has whose index m1n1 has no room for */
-int smp_cpus_beyond(void)
-{
-    return cpus_beyond;
+    return cpu >= 0 && cpu < smp_max_cpus && cpu_nodes[cpu];
 }
 
 uint64_t smp_get_mpidr(int cpu)
 {
-    if (cpu >= MAX_CPUS)
+    if (cpu >= smp_max_cpus)
         return 0;
 
     return spin_table[cpu].mpidr;
+}
+
+/* CLIDR_EL1 as the CPU has read it when it came up in m1n1, 0 if it has not */
+u64 smp_get_clidr(int cpu)
+{
+    return spin_table[cpu].clidr;
+}
+
+/* The lowest address of the EL2 stack of a secondary CPU, SECONDARY_STACK_SIZE bytes */
+u8 *smp_secondary_stack(int cpu)
+{
+    return secondary_stacks + cpu * SECONDARY_STACK_SIZE;
 }
 
 u64 smp_get_release_addr(int cpu)
 {
     struct spin_table *target = &spin_table[cpu];
 
-    if (cpu >= MAX_CPUS)
+    if (cpu >= smp_max_cpus)
         return 0;
 
     target->args[0] = 0;

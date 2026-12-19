@@ -352,7 +352,7 @@ struct hv_sprr_shadow {
     u64 perm_el0, perm_el1, mair;
     bool el10;
     u64 leaf[2][SPRR_N_INDICES]; // [guarded][guest PTE perm index] -> shadow leaf bits
-    u64 active;                  // CPUs holding this shadow in cur[]
+    u32 holders;                 // CPUs holding this shadow in cur[], each once at most
     u32 va_bits;
     u32 lru;
     u8 ttbr_idx;
