@@ -177,7 +177,8 @@ void m1n1_main(void)
     /*
      * SiliconNT: the screen stays as iBoot left it, with no logo and no console of m1n1's
      * (SiliconNT docs/design/display.md). What m1n1 prints comes onto it once m1n1 goes to the
-     * proxy (run_actions()) or stops its guest (hv_take_screen()).
+     * proxy (run_actions()) or stops its guest (hv_take_screen()). fb_init() also keeps a copy
+     * of iBoot's logo, which the loader hands to the firmware (fb_boot_logo()).
      */
     fb_init(!is_mac);
 #endif
