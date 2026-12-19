@@ -401,6 +401,85 @@ void fb_clear_direct(void)
     memset64((void *)cur_boot_args.video.base, 0, fb_size);
 }
 
+void fb_convert_direct(void)
+{
+    size_t fb_size = cur_boot_args.video.stride * cur_boot_args.video.height;
+    u32 *p = (void *)cur_boot_args.video.base;
+
+    mmu_add_mapping(cur_boot_args.video.base, cur_boot_args.video.base, ALIGN_UP(fb_size, 0x4000),
+                    MAIR_IDX_NORMAL_NC, PERM_RW);
+
+    for (size_t i = 0; i < fb_size / 4; i++)
+        p[i] = rgb2pixel_24(pixel2rgb_30(p[i]));
+}
+
+static struct {
+    u32 x;
+    u32 y;
+    u32 width;
+    u32 height;
+    u32 *pixels;
+} boot_logo;
+
+static bool fb_is_black(u32 x, u32 y)
+{
+    rgb_t c = fb_get_pixel(x, y);
+
+    return !(c.r | c.g | c.b);
+}
+
+/* From the copy of the screen, before m1n1 draws anything */
+static void fb_save_boot_logo(void)
+{
+    u32 left = fb.width, top = fb.height, right = 0, bottom = 0;
+
+    for (u32 y = 0; y < fb.height; y++)
+        for (u32 x = 0; x < fb.width; x++) {
+            if (fb_is_black(x, y))
+                continue;
+            left = min(left, x);
+            right = max(right, x);
+            top = min(top, y);
+            bottom = y;
+        }
+    if (left > right)
+        return;
+    /* A logo is in the middle of a black screen: anything larger is something else */
+    if (right - left >= fb.width / 2 || bottom - top >= fb.height / 2) {
+        printf("fb: what is on the screen, %dx%d at %d, %d, is not kept as iBoot's logo\n",
+               right - left + 1, bottom - top + 1, left, top);
+        return;
+    }
+
+    boot_logo.x = left;
+    boot_logo.y = top;
+    boot_logo.width = right - left + 1;
+    boot_logo.height = bottom - top + 1;
+    boot_logo.pixels = malloc(boot_logo.width * boot_logo.height * 4);
+    for (u32 y = 0; y < boot_logo.height; y++)
+        for (u32 x = 0; x < boot_logo.width; x++)
+            boot_logo.pixels[x + y * boot_logo.width] =
+                rgb2pixel_24(fb_get_pixel(left + x, top + y));
+    printf("fb: iBoot's logo: %dx%d at %d, %d\n", boot_logo.width, boot_logo.height, left, top);
+}
+
+u64 fb_boot_logo(struct fb_boot_logo *dest)
+{
+    u64 bytes = boot_logo.width * boot_logo.height * 4;
+
+    if (!boot_logo.pixels)
+        return 0;
+    if (dest) {
+        dest->version = FB_BOOT_LOGO_VERSION;
+        dest->x = boot_logo.x;
+        dest->y = boot_logo.y;
+        dest->width = boot_logo.width;
+        dest->height = boot_logo.height;
+        memcpy(dest->pixels, boot_logo.pixels, bytes);
+    }
+    return sizeof(*dest) + bytes;
+}
+
 static void fb_setup(bool clear, bool unbuffered)
 {
     void *custom_128, *custom_256;
@@ -486,6 +565,9 @@ static void fb_setup(bool clear, bool unbuffered)
         // Workaround for m1n1 stage 1 framebuffer UAF bug
         memset32(fb.ptr, 0, min(256, fb.size));
     }
+
+    if (!unbuffered && !boot_logo.pixels)
+        fb_save_boot_logo();
 
     fb_clear_console();
 

@@ -626,6 +626,9 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
         case P_FB_IMPROVE_LOGO:
             fb_improve_logo();
             break;
+        case P_FB_BOOT_LOGO:
+            reply->retval = fb_boot_logo((struct fb_boot_logo *)request->args[0]);
+            break;
 
         case P_PCIE_INIT:
             pcie_init();

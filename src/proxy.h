@@ -168,6 +168,7 @@ typedef enum {
     P_FB_DISPLAY_LOGO,
     P_FB_RESTORE_LOGO,
     P_FB_IMPROVE_LOGO,
+    P_FB_BOOT_LOGO,
 
     P_PCIE_INIT = 0xe00,
     P_PCIE_SHUTDOWN,

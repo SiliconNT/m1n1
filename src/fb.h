@@ -55,6 +55,32 @@ void fb_unblit(u32 x, u32 y, u32 w, u32 h, void *data, u32 stride);
 void fb_fill(u32 x, u32 y, u32 w, u32 h, rgb_t color);
 void fb_clear(rgb_t color);
 void fb_clear_direct(void);
+/*
+ * SiliconNT: what is on the framebuffer, drawn with 10 bits per color, becomes the same picture
+ * with 8, in place. For display_set_bgra(), so that what iBoot has drawn stays on the screen.
+ */
+void fb_convert_direct(void);
+
+/*
+ * SiliconNT: what iBoot has drawn, its logo, as fb_init() found it on the screen the first
+ * time: the smallest rectangle that holds every pixel that is not black, unless that is half
+ * the screen or more in either direction. The firmware draws it again where it was and hands
+ * it to Windows (SiliconNT docs/design/display.md).
+ */
+#define FB_BOOT_LOGO_VERSION 1
+struct fb_boot_logo {
+    u32 version;
+    u32 x; /* of its top left corner on the screen */
+    u32 y;
+    u32 width;
+    u32 height;
+    u32 pixels[]; /* width * height, row after row: blue, green, red, 0, a byte each */
+};
+/*
+ * Writes it to dest, unless dest is NULL. Returns its size in bytes: 0 if the screen was black
+ * or there is none.
+ */
+u64 fb_boot_logo(struct fb_boot_logo *dest);
 
 void fb_display_logo(void);
 void fb_restore_logo(void);

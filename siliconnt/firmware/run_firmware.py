@@ -25,6 +25,7 @@ m1n1 occupies is not part of the memory the boot arguments describe:
     after the image       Apple boot arguments, one 16 KB page
     next page             the table of AIC lines and SPIs, one 16 KB page
     next page             the table of the MPIDRs of the cores, one 16 KB page
+    next page             what iBoot has drawn on the screen, if anything
     next 2 MB boundary    the boot disk image, with --disk
     ...
     mem_top - 128 MB      the firmware's own work area: stack, hand-off blocks, DXE core
@@ -57,6 +58,12 @@ such core, and the count is the highest "cpu-id" + 1. The device tree does not h
 core reads its own when it starts to run m1n1, so m1n1 writes the table (P_HV_CPUMAP,
 hv_cpumap() of src/hv/hv_layout.c) after the hypervisor has had every core come into EL2. The
 firmware finds it by the entry CoreMPIDR of /chosen/memory-map, and does not go on without it.
+
+What iBoot has drawn on the screen, its logo, is kept by m1n1 from before it draws anything
+itself. m1n1 writes it after the table of the MPIDRs (P_FB_BOOT_LOGO, fb_boot_logo() of
+src/fb.c): where it was on the screen, its width and height, and its pixels. The firmware
+finds the address and the size in bytes in the entry BootLogo of /chosen/memory-map. A screen
+that was black gives no entry.
 
 Before anything is written to the target, the script checks that these ranges fit in guest
 RAM, that the framebuffer lies outside it, that nothing iBoot listed in
@@ -345,7 +352,7 @@ def overlaps(a_base, a_size, b_base, b_size):
 class Layout:
     """Mirrors HV._prepare_load(), so that it can be checked before the hypervisor is
     initialized. load_firmware() asserts that the two agree."""
-    def __init__(self, u, image_len, disk_len):
+    def __init__(self, u, image_len, disk_len, logo_len):
         self.phys_base = u.heap_top
         self.mem_top = u.ba.phys_base + u.ba.mem_size
         self.adt_base = self.phys_base + GUEST_GAP
@@ -355,7 +362,9 @@ class Layout:
         self.bootargs = self.image_base + align(image_len)
         self.aicmap = self.bootargs + BOOTARGS_SIZE
         self.cpumap = self.aicmap + AICMAP_SIZE
-        self.end = self.cpumap + CPUMAP_SIZE
+        self.logo = self.cpumap + CPUMAP_SIZE
+        self.logo_size = logo_len
+        self.end = self.logo + align(logo_len)
         self.disk_base = align_up(self.end, DISK_ALIGN)
         self.disk_size = disk_len
         # top_of_kernel_data in the boot arguments: where what was put here ends
@@ -371,8 +380,10 @@ class Layout:
         ]
         if disk_len:
             self.used.insert(5, ("boot disk", self.disk_base, self.disk_size))
+        if logo_len:
+            self.used.insert(5, ("iBoot's logo", self.logo, self.logo_size))
 
-layout = Layout(u, len(image), len(disk) if disk is not None else 0)
+layout = Layout(u, len(image), len(disk) if disk is not None else 0, p.fb_boot_logo(0))
 problems = []
 
 print(f"m1n1: base 0x{u.base:x}, iBoot's memory 0x{u.ba.phys_base:x} .. 0x{layout.mem_top:x}")
@@ -1112,6 +1123,9 @@ def load_firmware(hv, image, disk, layout):
     memory_map.AICToGIC = (layout.aicmap, write_aicmap(layout.aicmap))
     # hv.init() has had every core come into EL2
     memory_map.CoreMPIDR = (layout.cpumap, write_cpumap(layout.cpumap))
+    if layout.logo_size:
+        p.fb_boot_logo(layout.logo)
+        memory_map.BootLogo = (layout.logo, layout.logo_size)
     if disk is not None:
         load_disk(disk, layout.disk_base)
         # The size in bytes, not rounded: it is the size of the disk

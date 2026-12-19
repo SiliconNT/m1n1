@@ -19,6 +19,7 @@
  *   after the image       Apple boot arguments, one 16 KB page
  *   next page             the table of AIC lines and SPIs (hv_aicmap()), one 16 KB page
  *   next page             the table of the MPIDRs of the cores (hv_cpumap()), one 16 KB page
+ *   next page             what iBoot has drawn on the screen (fb_boot_logo()), if anything
  *   next 2 MB boundary    the boot disk image
  *   ...
  *   mem_top - 128 MB      the firmware's own work area
@@ -53,6 +54,8 @@ struct selfboot_layout {
     u64 aicmap_size; /* the bytes of the table in it: 0 until it is written */
     u64 cpumap;
     u64 cpumap_size; /* the same */
+    u64 logo;
+    u64 logo_size; /* in bytes: 0 if the screen was black */
     u64 disk_base;
     u64 disk_size;
     u64 top; /* top_of_kernel_data: where what was put here ends */
@@ -63,9 +66,11 @@ struct selfboot_layout {
  * Guest RAM from phys_base to the end of the memory `ba` describes. Sets everything that
  * does not depend on the two files, and checks, before anything is written, that the
  * framebuffer and what iBoot listed in /chosen/memory-map of the device tree keep clear of
- * where the device tree, the files and the firmware's work area go.
+ * where the device tree, the files and the firmware's work area go. logo_size is what
+ * fb_boot_logo() returns.
  */
-int selfboot_layout_init(struct selfboot_layout *l, u64 phys_base, const struct boot_args *ba);
+int selfboot_layout_init(struct selfboot_layout *l, u64 phys_base, const struct boot_args *ba,
+                         u64 logo_size);
 
 /*
  * How much m1n1 keeps for itself between where its heap ends and guest RAM, for the
@@ -80,7 +85,10 @@ u64 selfboot_m1n1_heap(u64 mem_size);
 
 /* The most bytes the firmware image may have: the size of the buffer to read it into */
 u64 selfboot_image_room(const struct selfboot_layout *l);
-/* The image, read to image_base, has this size: sets bootargs, aicmap, cpumap and disk_base */
+/*
+ * The image, read to image_base, has this size: sets bootargs, aicmap, cpumap, logo and
+ * disk_base
+ */
 int selfboot_layout_image(struct selfboot_layout *l, u64 size);
 
 /* The same for the boot disk: valid after selfboot_layout_image(). Size 0: there is none */
@@ -98,7 +106,8 @@ void selfboot_boot_args(struct boot_args *out, const struct boot_args *cur,
 
 /*
  * The device tree of the guest, written to `dest` (adt_base): a copy of m1n1's, `size` bytes,
- * with DeviceTree, BootArgs, RAMDisk (if there is a boot disk) and AICToGIC in
+ * with DeviceTree, BootArgs, RAMDisk (if there is a boot disk), AICToGIC and, unless the
+ * screen was black, BootLogo in
  * /chosen/memory-map. m1n1's own is not changed. The table is to be written by then:
  * aicmap_size is what AICToGIC says.
  */

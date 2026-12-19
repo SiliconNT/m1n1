@@ -692,6 +692,7 @@ class M1N1Proxy(Reloadable):
     P_FB_DISPLAY_LOGO = 0xd06
     P_FB_RESTORE_LOGO = 0xd07
     P_FB_IMPROVE_LOGO = 0xd08
+    P_FB_BOOT_LOGO = 0xd09
 
     P_PCIE_INIT = 0xe00
     P_PCIE_SHUTDOWN = 0xe01
@@ -1241,6 +1242,10 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_FB_RESTORE_LOGO)
     def fb_improve_logo(self):
         return self.request(self.P_FB_IMPROVE_LOGO)
+    def fb_boot_logo(self, dest):
+        """fb_boot_logo() of src/fb.c: writes what iBoot has drawn on the screen to dest,
+        unless dest is 0. Returns its size in bytes, 0 if there is none."""
+        return self.request(self.P_FB_BOOT_LOGO, dest)
 
     def pcie_init(self):
         return self.request(self.P_PCIE_INIT)

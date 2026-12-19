@@ -175,6 +175,8 @@ static void print_layout(const struct selfboot_layout *l)
            l->bootargs + SELFBOOT_BOOTARGS_SIZE);
     printf("  AIC to GIC table   0x%lx .. 0x%lx\n", l->aicmap, l->aicmap + SELFBOOT_AICMAP_SIZE);
     printf("  core MPIDR table   0x%lx .. 0x%lx\n", l->cpumap, l->cpumap + SELFBOOT_CPUMAP_SIZE);
+    if (l->logo_size)
+        printf("  iBoot's logo       0x%lx .. 0x%lx\n", l->logo, l->logo + l->logo_size);
     if (l->disk_size)
         printf("  boot disk          0x%lx .. 0x%lx\n", l->disk_base, l->disk_base + l->disk_size);
     printf("  firmware work area 0x%lx .. 0x%lx\n", l->uefi_base, l->mem_top);
@@ -234,6 +236,10 @@ static int selfboot_enter(struct selfboot_layout *l, enum hv_host host)
     if (aicmap_size < 0)
         return -1;
     l->aicmap_size = aicmap_size;
+
+    /* What iBoot has drawn on the screen: P_FB_BOOT_LOGO, in load_firmware() */
+    if (l->logo_size)
+        fb_boot_logo((struct fb_boot_logo *)l->logo);
 
     /* The device tree and the boot arguments: load_firmware() and HV.start() */
     if (selfboot_adt((void *)l->adt_base, cur_boot_args.devtree_size, l) < 0)
@@ -331,7 +337,7 @@ int selfboot_run(const char *part_uuid)
     int ret;
 
     printf("selfboot: the firmware and the boot disk are on partition %s\n", part_uuid);
-    if (selfboot_layout_init(&l, phys_base, &cur_boot_args) < 0)
+    if (selfboot_layout_init(&l, phys_base, &cur_boot_args, fb_boot_logo(NULL)) < 0)
         return -1;
     heapblock_set_limit((void *)phys_base);
 
@@ -360,7 +366,7 @@ int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, enum hv_ho
                phys_base, lowest);
         return -1;
     }
-    if (selfboot_layout_init(&l, phys_base, &cur_boot_args) < 0 ||
+    if (selfboot_layout_init(&l, phys_base, &cur_boot_args, fb_boot_logo(NULL)) < 0 ||
         selfboot_layout_image(&l, image_size) < 0 ||
         selfboot_check_image((void *)l.image_base, image_size) < 0 ||
         selfboot_layout_disk(&l, disk_size) < 0 ||
