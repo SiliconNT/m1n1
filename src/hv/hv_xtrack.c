@@ -87,10 +87,16 @@
  * the page becomes data, a line is printed and it is counted. A page of code with nothing
  * replaced executes what was written, as it is.
  *
+ * The guest changes its stage 1 tables while a core waits here for the lock. When stage 1 no
+ * longer translates an address that the core has used, the guest executes the instruction
+ * again, and the core gives it the abort of its stage 1 that there is now. An access that goes
+ * on into a page that stage 1 does not translate has not got that far in the core: the page
+ * that faulted becomes data first, so that it does.
+ *
  * The guest is also stopped when there is no shadow page left for a page that needs one, when
  * a walk of its own stage 1 tables is refused by stage 2 (then one of those tables is in a
- * page of code; which one is not looked for), and when its stage 1 does not translate an
- * address that is needed to carry an access out.
+ * page of code; which one is not looked for), and when an instruction accesses the page of
+ * code that it is in together with a page that stage 1 does not translate.
  *
  * Device registers are not memory here: a guest that executes from them is stopped
  * (hv_pt_scanned() knows nothing below the start of RAM).
@@ -627,8 +633,14 @@ bool hv_xtrack_iabort(struct exc_info *ctx)
 
     u64 ipa = hv_translate(far, true, false, NULL);
     if (!ipa) {
-        printf("HV: instruction abort at 0x%lx: stage 1 translation failed\n", far);
-        return false;
+        if (esr & ISS_S1PTW) {
+            printf("HV: instruction abort at 0x%lx: stage 2 refuses a walk of the guest's stage 1 "
+                   "tables\n",
+                   far);
+            return false;
+        }
+        /* Stage 1 has changed since the core used it: the guest fetches again, and is told */
+        return true;
     }
 
     u64 page = ipa & ~(XT_PAGE - 1);
@@ -746,13 +758,15 @@ union xt_simd {
 };
 
 /*
- * Carry out the instruction d, which is in the page pc_page, has faulted on stage 2 and is
- * one that reads an execute-only page or writes to the page it is in. Returns
+ * Carry out the instruction d, which has faulted on stage 2 at ipa, in a page whose guest's
+ * page is at orig, and is one that reads an execute-only page or writes to the page it is in.
+ * pc_page is the page that faulted if the instruction is in it, and 0 if not. Returns
  * HV_XTRACK_SKIP; HV_XTRACK_RETRY when it writes to a page whose shadow page was out of date,
- * which is data now; or HV_XTRACK_STOP. Nothing else is changed for the last two.
+ * which is data now, or when stage 1 does not translate all of the access; or HV_XTRACK_STOP.
+ * Nothing else is changed for the last two.
  */
 static enum hv_xtrack_result xt_carry(struct exc_info *ctx, const struct hv_xinsn *d, u32 insn,
-                                      u64 ipa, u64 pc_page)
+                                      u64 ipa, u64 orig, u64 pc_page)
 {
     u64 *sp = xt_sp(ctx);
     u64 va = hv_xinsn_addr(d, ctx->regs, *sp, ctx->elr);
@@ -790,9 +804,19 @@ static enum hv_xtrack_result xt_carry(struct exc_info *ctx, const struct hv_xins
         u64 at = hv_translate(va + done, true, wr, NULL);
         u64 pa;
 
-        if (!at)
-            return xt_stop(ctx, ipa, insn,
-                           "the guest's stage 1 does not translate part of the access");
+        if (!at) {
+            /* The page that faulted: stage 1 has changed since the core used it */
+            if (((hv_get_far() ^ (va + done)) & MASK(56)) < XT_PAGE)
+                return HV_XTRACK_RETRY;
+            /* The other page, which the core gets to once stage 2 lets it have this one */
+            if (pc_page)
+                return xt_stop(ctx, ipa, insn,
+                               "the access goes from the page of code that the instruction is in "
+                               "to one that the guest's stage 1 does not translate");
+            if (xt_to_data(ipa & ~(XT_PAGE - 1), orig) < 0)
+                return xt_stop(ctx, ipa, insn, "a page of code could not be made data");
+            return HV_XTRACK_RETRY;
+        }
         part[parts].state = hv_pt_scanned(at, &pa);
         if (part[parts].state < 0)
             return xt_stop(ctx, ipa, insn, "part of the access is not in memory");
@@ -993,8 +1017,9 @@ static enum hv_xtrack_result xt_from_insn(struct exc_info *ctx, u64 ipa, u64 ori
     u64 page = ipa & ~(XT_PAGE - 1);
     u64 insn_pa = hv_translate_insn(ctx->elr);
 
+    /* Stage 1 has changed since the core fetched the instruction */
     if (!insn_pa)
-        return xt_stop(ctx, ipa, 0, "the instruction cannot be read");
+        return HV_XTRACK_RETRY;
 
     u32 insn = *(u32 *)insn_pa;
     struct hv_xinsn d;
@@ -1020,14 +1045,14 @@ static enum hv_xtrack_result xt_from_insn(struct exc_info *ctx, u64 ipa, u64 ori
         /* A load that faults on a page that may be read, or as a store: not this instruction */
         if (state != HV_XPAGE_XONLY || is_write)
             return HV_XTRACK_NONE;
-        return xt_carry(ctx, &d, insn, ipa, same ? page : 0);
+        return xt_carry(ctx, &d, insn, ipa, orig, same ? page : 0);
     } else if (!same) {
         /* An atomic operation from elsewhere, on a page that is not to be read */
         if (xt_to_data(page, orig) < 0)
             return xt_stop(ctx, ipa, insn, "a page of code could not be made data");
         return HV_XTRACK_RETRY;
     }
-    return xt_carry(ctx, &d, insn, ipa, page);
+    return xt_carry(ctx, &d, insn, ipa, orig, page);
 }
 
 /*
@@ -1111,8 +1136,9 @@ enum hv_xtrack_result hv_xtrack_dabort(struct exc_info *ctx, u64 ipa, bool is_wr
     /* Where the instruction is: in this page or in another */
     u64 pc = hv_translate(ctx->elr, true, false, NULL);
 
+    /* Stage 1 has changed since the core fetched the instruction */
     if (!pc)
-        return xt_stop(ctx, ipa, 0, "the guest's stage 1 does not say where the instruction is");
+        return HV_XTRACK_RETRY;
 
     bool same = (pc & ~(XT_PAGE - 1)) == page;
 

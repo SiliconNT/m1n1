@@ -68,7 +68,8 @@ pub fn read_file(part_uuid: &str, path: &str, dest: &mut [u8]) -> Result<usize, 
     Ok(size)
 }
 
-/// read_file() for C. Returns 0 and the length of the file in `*size`, or -1.
+/// read_file() for C. Returns 0 and the length of the file in `*size`, -2 if the partition
+/// has no such file, or -1 after any other error.
 ///
 /// # Safety
 ///
@@ -94,6 +95,10 @@ pub unsafe extern "C" fn rust_read_file(
         Ok(n) => {
             unsafe { *size = n };
             0
+        }
+        Err(Error::FATError(fatfs::Error::NotFound)) => {
+            println!("readfile: {}: no such file", path);
+            -2
         }
         Err(err) => {
             println!("readfile: {}: {:?}", path, err);

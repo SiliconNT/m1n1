@@ -175,7 +175,8 @@ static void print_layout(const struct selfboot_layout *l)
            l->bootargs + SELFBOOT_BOOTARGS_SIZE);
     printf("  AIC to GIC table   0x%lx .. 0x%lx\n", l->aicmap, l->aicmap + SELFBOOT_AICMAP_SIZE);
     printf("  core MPIDR table   0x%lx .. 0x%lx\n", l->cpumap, l->cpumap + SELFBOOT_CPUMAP_SIZE);
-    printf("  boot disk          0x%lx .. 0x%lx\n", l->disk_base, l->disk_base + l->disk_size);
+    if (l->disk_size)
+        printf("  boot disk          0x%lx .. 0x%lx\n", l->disk_base, l->disk_base + l->disk_size);
     printf("  firmware work area 0x%lx .. 0x%lx\n", l->uefi_base, l->mem_top);
 }
 
@@ -360,7 +361,7 @@ int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, enum hv_ho
         selfboot_layout_image(&l, image_size) < 0 ||
         selfboot_check_image((void *)l.image_base, image_size) < 0 ||
         selfboot_layout_disk(&l, disk_size) < 0 ||
-        selfboot_check_disk((void *)l.disk_base, disk_size) < 0)
+        (disk_size && selfboot_check_disk((void *)l.disk_base, disk_size) < 0))
         return -1;
 
     return selfboot_enter(&l, host);

@@ -1536,13 +1536,28 @@ bool hv_handle_dabort(struct exc_info *ctx)
 
     u64 far = hv_get_far();
     u64 par;
-    u64 ipa = hv_translate(far, true, is_write, &par);
+
+    /*
+     * WnR is 1 for every cache maintenance instruction, and those write nothing (Arm DDI 0487
+     * M.d, D24.2.45): Windows does IC IVAU on code that its stage 1 has read-only (SiliconNT
+     * docs/findings/0248).
+     */
+    u64 ipa = hv_translate(far, true, is_write && !(esr & ESR_ISS_DABORT_CM), &par);
 
     dprintf("hv_handle_abort(): stage 1 0x%0lx -> 0x%lx\n", far, ipa);
 
     if (!ipa) {
-        printf("HV: stage 1 translation failed at VA 0x%0lx\n", far);
-        return false;
+        if (esr & ESR_ISS_DABORT_S1PTR) {
+            printf("HV: stage 2 refuses a walk of the guest's stage 1 tables for VA 0x%0lx\n", far);
+            return false;
+        }
+        /*
+         * Stage 1 allowed the access, or the abort would have gone to EL1, and another core has
+         * changed the entry since. The guest executes the instruction again and gets the abort
+         * of its stage 1 from the core, if there is one.
+         */
+        ctx->elr -= 4;
+        return true;
     }
 
     if (ipa >= BIT(vaddr_bits)) {

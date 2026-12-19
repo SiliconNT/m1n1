@@ -4,14 +4,15 @@
 Without a kernel debugger nothing leaves the machine when Windows stops with a bug check:
 the stop code is on the screen, the four parameters are not (R17, R24 of SiliconNT docs/lab).
 They are in the kernel's memory. KeBugCheck2 stores the code and the parameters in
-KiBugCheckData, five 64-bit values, the first time it is called, and sets
-KiBugCheckDataInitialized (ntoskrnl.exe 10.0.26300.9457, KeBugCheck2+0xa4 .. +0xf0).
+KiBugCheckData, five 64-bit values, the first time it is called (ntoskrnl.exe
+10.0.26300.9457, KeBugCheck2+0xa4 .. +0xf0). Until then they are 0.
 
 run_firmware.py calls report() when the guest has stopped, before it leaves the guest.
 report() needs three registers of the guest and a function that reads physical memory:
 
-  - VBAR_EL1 is KiArm64ExceptionVectors while the kernel runs, which gives the address the
-    kernel was loaded at. The PE header found there is compared with this build's.
+  - VBAR_EL1 points into the kernel while Windows runs. The kernel has several tables of
+    vectors and takes the one that suits the machine, so where in the kernel is not known:
+    its first page is looked for from there downwards (find_kernel()).
   - TTBR1_EL1 and TCR_EL1 give the stage 1 tables of the kernel's half of the address
     space. They are walked here, in software, so that it does not matter whether the guest
     was stopped in EL1 or in EL0. Only the 4 KB granule with up to 48 bits is known, which
@@ -25,24 +26,14 @@ kernel image, of every module a parameter points into, and of two pages at a par
 points into no module. Those files are memory of Windows: they belong where the Windows
 binaries are kept, not into a repository.
 
-The numbers below are of one build. Public symbols of ntkrnlmp.pdb; the fields of
-_KLDR_DATA_TABLE_ENTRY from its type records.
+The variables are looked up by name in the kernel's export table, in memory, so no address
+here is of one build. The fields of _KLDR_DATA_TABLE_ENTRY are from the type records of
+ntkrnlmp.pdb (10.0.26300.9457), those of the PE headers and of the export table from
+Microsoft's "PE Format".
 """
 import json, pathlib, re, struct, time
 
-BUILD = "10.0.26300.9457"
-# IMAGE_FILE_HEADER.TimeDateStamp and IMAGE_OPTIONAL_HEADER64.SizeOfImage of its ntoskrnl.exe
-TIME_DATE_STAMP = 0x409ce488
-SIZE_OF_IMAGE = 0x124a000
-MACHINE_ARM64 = 0xaa64
-RVA = {
-    "KiArm64ExceptionVectors": 0x636800,
-    "KiBugCheckDataInitialized": 0xc57204,
-    "KiBugCheckData": 0xdbbf40,
-    "PsLoadedModuleList": 0xd6ac50,
-    "KdDebuggerNotPresent": 0xdbbfc4,
-    "KdDebuggerEnabled": 0xdbbff8,
-}
+KERNEL_NAME = b"ntoskrnl.exe\0"
 # _KLDR_DATA_TABLE_ENTRY: InLoadOrderLinks at 0
 LDR_DLL_BASE = 0x30
 LDR_SIZE_OF_IMAGE = 0x40
@@ -157,19 +148,47 @@ class GuestMemory:
 def file_name(what):
     return re.sub(r"[^A-Za-z0-9._-]", "_", what) + ".mem"
 
-def kernel_header_problem(header):
-    """None if this is the first page of this build's kernel, else what is different."""
-    if header[:2] != b"MZ":
-        return "no MZ"
-    pe, = struct.unpack_from("<I", header, 0x3c)
-    if pe > PAGE - 0x60 or header[pe:pe + 4] != b"PE\0\0":
-        return "no PE header"
-    machine, _, stamp = struct.unpack_from("<HHI", header, pe + 4)
-    size, = struct.unpack_from("<I", header, pe + 24 + 56)
-    if (machine, stamp, size) != (MACHINE_ARM64, TIME_DATE_STAMP, SIZE_OF_IMAGE):
-        return (f"machine 0x{machine:x}, TimeDateStamp 0x{stamp:x}, SizeOfImage 0x{size:x}, not "
-                f"0x{MACHINE_ARM64:x}, 0x{TIME_DATE_STAMP:x}, 0x{SIZE_OF_IMAGE:x}")
-    return None
+def find_kernel(mem, vbar):
+    """The kernel: the image that has vbar in it and calls itself ntoskrnl.exe in its export
+    table. The first PE header below vbar need not be the kernel's. Its image is mapped in
+    blocks of 2 MB, so pages of its discardable sections are still seen in it when Windows
+    uses them for something else, and some hold headers of other files (R105, start 15)."""
+    for base in range(vbar & ~(PAGE - 1), vbar - MAX_MODULE_SIZE, -PAGE):
+        if mem.translate(base) is None:
+            continue
+        header = mem.read(base, PAGE)
+        pe, = struct.unpack_from("<I", header, 0x3c)
+        if header[:2] != b"MZ" or pe > PAGE - 0x90 or header[pe:pe + 4] != b"PE\0\0":
+            continue
+        stamp, = struct.unpack_from("<I", header, pe + 8)
+        size, = struct.unpack_from("<I", header, pe + 24 + 56)
+        exports, exports_size = struct.unpack_from("<II", header, pe + 24 + 112)
+        if vbar >= base + size:
+            continue
+        try:
+            name, = struct.unpack("<I", mem.read(base + exports + 12, 4))
+            if mem.read(base + name, len(KERNEL_NAME)) != KERNEL_NAME:
+                continue
+        except Unreadable:
+            continue
+        return {"base": base, "size": size, "time_date_stamp": stamp,
+                "exports": base + exports, "exports_size": exports_size}
+    raise Problem(f"no ntoskrnl.exe around VBAR_EL1 0x{vbar:x}")
+
+def exported_names(mem, kernel):
+    """The address of everything the kernel exports by name."""
+    data = mem.read(kernel["exports"], kernel["exports_size"])
+    # The directory holds RVAs; the tables and the names are in the same piece of the image
+    rva = kernel["exports"] - kernel["base"]
+    count, functions, names, ordinals = struct.unpack_from("<4I", data, 24)
+    result = {}
+    for i in range(count):
+        name, = struct.unpack_from("<I", data, names - rva + 4 * i)
+        index, = struct.unpack_from("<H", data, ordinals - rva + 2 * i)
+        function, = struct.unpack_from("<I", data, functions - rva + 4 * index)
+        text = data[name - rva:data.index(b"\0", name - rva)].decode()
+        result[text] = kernel["base"] + function
+    return result
 
 def loaded_modules(mem, head):
     """PsLoadedModuleList, as far as it can be followed. Returns the modules and, if the
@@ -227,10 +246,9 @@ def report(read_phys, regs, ram, out_dir, say=print):
     def look():
         say("==== what Windows recorded of a bug check ====")
         vbar = regs["VBAR_EL1"]
-        base = vbar - RVA["KiArm64ExceptionVectors"]
-        # The kernel is in TTBR1's half, and it is loaded at a page boundary
-        if not vbar >> 63 or base % PAGE:
-            say(f"VBAR_EL1 is 0x{vbar:x}: the guest is not in the Windows kernel of {BUILD}. "
+        # The kernel is in TTBR1's half
+        if not vbar >> 63:
+            say(f"VBAR_EL1 is 0x{vbar:x}: the guest is not in the Windows kernel. "
                 "Nothing was read.")
             return
         try:
@@ -240,26 +258,31 @@ def report(read_phys, regs, ram, out_dir, say=print):
             return
 
         try:
-            different = kernel_header_problem(mem.read(base, PAGE))
-        except Unreadable as e:
-            different = str(e)
-        result["kernel"] = {"base": base, "verified": different is None, "build": BUILD}
-        if different:
-            problem(f"what is at 0x{base:x} is not the header of the kernel of {BUILD} "
-                    f"({different}): what follows is not verified")
-        else:
-            say(f"Windows kernel {BUILD} at 0x{base:x}: VBAR_EL1 0x{vbar:x} is its "
-                "KiArm64ExceptionVectors, the header in memory is this build's")
+            kernel = find_kernel(mem, vbar)
+            exported = exported_names(mem, kernel)
+            number, = struct.unpack("<I", mem.read(exported["NtBuildNumber"], 4))
+        except Problem as e:
+            problem(f"the kernel and its export table were not read: {e}")
+            return
+        base = kernel["base"]
+        # The build is the lower half. One file can give two: 10.0.26300.9457 gives 26100 in
+        # WinPE and 26300 when installed. TimeDateStamp and SizeOfImage are of the file.
+        build = number & 0xffff
+        result["kernel"] = {"base": base, "size": kernel["size"], "build": build,
+                            "time_date_stamp": kernel["time_date_stamp"]}
+        say(f"Windows kernel at 0x{base:x}: NtBuildNumber {build}, TimeDateStamp "
+            f"0x{kernel['time_date_stamp']:x}, SizeOfImage 0x{kernel['size']:x}; "
+            f"VBAR_EL1 is at +0x{vbar - base:x}")
 
         try:
-            result["debugger"] = {name: mem.read(base + RVA[name], 1)[0]
+            result["debugger"] = {name: mem.read(exported[name], 1)[0]
                                   for name in ("KdDebuggerEnabled", "KdDebuggerNotPresent")}
             say(", ".join(f"{name} = {value}" for name, value in result["debugger"].items()))
         except Unreadable as e:
             problem(f"the debugger variables were not read: {e}")
 
         try:
-            modules, why = loaded_modules(mem, base + RVA["PsLoadedModuleList"])
+            modules, why = loaded_modules(mem, exported["PsLoadedModuleList"])
         except Unreadable as e:
             modules, why = [], f"the module list was not read: {e}"
         result["modules"] = modules
@@ -271,18 +294,17 @@ def report(read_phys, regs, ram, out_dir, say=print):
             for module in modules:
                 if module["base"] <= address < module["base"] + module["size"]:
                     return module
-            if base <= address < base + SIZE_OF_IMAGE:
-                return {"base": base, "size": SIZE_OF_IMAGE, "name": "ntoskrnl.exe"}
+            if base <= address < base + kernel["size"]:
+                return {"base": base, "size": kernel["size"], "name": "ntoskrnl.exe"}
             return None
 
         try:
-            initialized, = struct.unpack("<I", mem.read(base + RVA["KiBugCheckDataInitialized"], 4))
-            data = struct.unpack("<5Q", mem.read(base + RVA["KiBugCheckData"], 40))
+            data = struct.unpack("<5Q", mem.read(exported["KiBugCheckData"], 40))
         except Unreadable as e:
             problem(f"the bug check variables were not read: {e}")
             return
-        if not initialized:
-            say("No bug check recorded: KiBugCheckDataInitialized is 0")
+        if not data[0]:
+            say("No bug check recorded: the stop code in KiBugCheckData is 0")
             return
         result["bugcheck"] = {"code": data[0], "parameters": list(data[1:])}
         say(f"Bug check 0x{data[0]:x}")
@@ -293,7 +315,7 @@ def report(read_phys, regs, ram, out_dir, say=print):
 
         # The parameters are out. Now the memory they may be about, the kernel's first.
         out_dir.mkdir(parents=True, exist_ok=True)
-        dump(mem, "ntoskrnl.exe", base, SIZE_OF_IMAGE)
+        dump(mem, "ntoskrnl.exe", base, kernel["size"])
         done = {base}
         for i, value in enumerate(data[1:], 1):
             module = module_of(value)

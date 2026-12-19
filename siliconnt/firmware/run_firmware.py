@@ -88,7 +88,7 @@ dump then describe the original exception.
 
 --loader says who does all of this. The default, host, is this script with the HV class of
 proxyclient, as described above. With --loader m1n1 the script only uploads the firmware
-image and the boot disk to where the layout above has them and sends one command,
+image and, with --disk, the boot disk to where the layout above has them and sends one command,
 P_SELFBOOT_RUN. m1n1 then does the rest with the code it runs when it starts without a
 host (selfboot_run_loaded(), src/selfboot_run.c): it works out the same layout from the
 start of guest RAM and the two sizes, checks both files where they lie, writes the boot
@@ -193,8 +193,6 @@ if args.wait_debugger < 0:
     parser.error("--wait-debugger: not a time")
 if args.wait_debugger and not args.kd_port:
     parser.error("--wait-debugger: with --kd-port 0 there is no relay for a debugger to connect to")
-if args.loader == "m1n1" and not args.disk:
-    parser.error("--loader m1n1: m1n1 does not start the firmware without a boot disk (--disk)")
 if args.loader == "m1n1" and args.xtrack == "off":
     parser.error("--loader m1n1: m1n1 always turns execution tracking on")
 if args.no_host and args.loader != "m1n1":
@@ -858,9 +856,9 @@ def m1n1_hands_over_for_good():
     the reply only if m1n1 does not enter the guest, which it says on its screen as well,
     and m1n1's console leaves the USB port before the guest runs (selfboot_enter())."""
     print(f"Handing over to m1n1 (P_SELFBOOT_RUN) for good: guest RAM from "
-          f"0x{layout.phys_base:x}, image 0x{len(image):x} bytes, disk 0x{len(disk):x} bytes, "
-          "no host")
-    p.selfboot_run(layout.phys_base, len(image), len(disk), no_host=True)
+          f"0x{layout.phys_base:x}, image 0x{len(image):x} bytes, "
+          f"disk 0x{layout.disk_size:x} bytes, no host")
+    p.selfboot_run(layout.phys_base, len(image), layout.disk_size, no_host=True)
     # Out of this machine before the port is closed
     iface.dev.flush()
     print("Sent. This script does not stay: from here on what happens is on the machine's "
@@ -882,7 +880,8 @@ def m1n1_loads():
         print(f"  0x{base:x} .. 0x{base + size:x}")
 
     load_image(image, layout.image_base)
-    load_disk(disk, layout.disk_base)
+    if disk is not None:
+        load_disk(disk, layout.disk_base)
     if args.no_host:
         m1n1_hands_over_for_good()
         return 0
@@ -950,7 +949,7 @@ def m1n1_loads():
 
     heap_before = p.heapblock_alloc(0)
     print(f"Handing over to m1n1 (P_SELFBOOT_RUN): guest RAM from 0x{layout.phys_base:x}, "
-          f"image 0x{len(image):x} bytes, disk 0x{len(disk):x} bytes")
+          f"image 0x{len(image):x} bytes, disk 0x{layout.disk_size:x} bytes")
     if not args.seconds:
         print("No time limit: Ctrl-C ends the run")
     sys.stdout.flush()
@@ -965,7 +964,7 @@ def m1n1_loads():
         timer.start()
     try:
         # Returns once the guest has been left, or at once if m1n1 does not enter it
-        ret = p.selfboot_run(layout.phys_base, len(image), len(disk))
+        ret = p.selfboot_run(layout.phys_base, len(image), layout.disk_size)
     finally:
         run.over = True
         timer.cancel()
