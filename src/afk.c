@@ -203,6 +203,12 @@ bool afk_rb_init(afk_epic_ep_t *epic, struct afk_rb *rb, u64 base, u64 size)
     return true;
 }
 
+/* Before every wait without a time limit: if it does not end, this is the last line */
+static void afk_print_wait(afk_epic_ep_t *epic, const char *what)
+{
+    printf("AFK(%s)[ep:%02x]: waiting for %s\n", rtkit_get_name(epic->afk->rtk), epic->ep, what);
+}
+
 static int afk_epic_poll(afk_epic_t *afk, int endpoint, bool block)
 {
     int ret;
@@ -527,6 +533,7 @@ static int afk_v2_command(afk_epic_ep_t *epic, int channel, u8 type, void *txbuf
 
     struct afk_qe *qe;
 
+    afk_print_wait(epic, "the reply to a command");
     while (true) {
         ret = afk_v2_next(epic, &qe);
         if (ret < 0)
@@ -672,6 +679,7 @@ int afk_epic_command(afk_epic_ep_t *epic, int channel, u16 sub_type, void *txbuf
     struct afk_qe *rmsg;
     struct epic_cmd *rcmd;
 
+    afk_print_wait(epic, "the reply to a command");
     while (true) {
         ret = afk_epic_work(epic->afk, epic->ep);
         if (ret < 0)
@@ -787,6 +795,7 @@ afk_epic_ep_t *afk_epic_start_ep(afk_epic_t *afk, int endpoint, const afk_epic_s
         goto err;
     }
 
+    afk_print_wait(epic, "the endpoint to start");
     while (!epic->started) {
         int ret = afk_epic_poll(epic->afk, endpoint, true);
         if (ret < 0)
@@ -813,6 +822,7 @@ int afk_epic_shutdown_ep(afk_epic_ep_t *epic)
 
     int err = 0;
 
+    afk_print_wait(epic, "the endpoint to shut down");
     while (epic->started) {
         int ret = afk_epic_poll(epic->afk, epic->ep, true);
         if (ret < 0) {
@@ -855,6 +865,7 @@ static int afk_v2_start_interface(afk_epic_ep_t *epic, void *intf, int expected)
     int services = 0;
     struct afk_qe *qe;
 
+    afk_print_wait(epic, "its first message");
     while (true) {
         int ret = afk_epic_work(epic->afk, epic->ep);
         if (ret < 0)
@@ -926,6 +937,8 @@ int afk_epic_start_interface(afk_epic_ep_t *epic, void *intf, int expected, size
 
     if (epic->afk->v2)
         return afk_v2_start_interface(epic, intf, expected);
+
+    afk_print_wait(epic, "its first message");
 
     /* consume messages for other endpoints, syslog or ioreport might be noisy
      * at startup */

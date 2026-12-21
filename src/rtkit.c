@@ -690,6 +690,7 @@ static bool rtkit_switch_power_state(rtkit_dev_t *rtk, enum rtkit_power_state ta
         return false;
     }
 
+    rtkit_printf("waiting for the answer to AP power state 0x%x\n", RTKIT_POWER_QUIESCED);
     while (rtk->ap_power != RTKIT_POWER_QUIESCED) {
         struct rtkit_message rtk_msg;
         int ret = rtkit_recv(rtk, &rtk_msg);
@@ -710,6 +711,7 @@ static bool rtkit_switch_power_state(rtkit_dev_t *rtk, enum rtkit_power_state ta
         return false;
     }
 
+    rtkit_printf("waiting for IOP power state 0x%x\n", target);
     while (rtk->iop_power != target) {
         struct rtkit_message rtk_msg;
         int ret = rtkit_recv(rtk, &rtk_msg);
@@ -725,6 +727,11 @@ static bool rtkit_switch_power_state(rtkit_dev_t *rtk, enum rtkit_power_state ta
     }
 
     return true;
+}
+
+const char *rtkit_get_name(rtkit_dev_t *rtk)
+{
+    return rtk->name;
 }
 
 bool rtkit_quiesce(rtkit_dev_t *rtk)
