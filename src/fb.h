@@ -36,17 +36,32 @@ static inline rgb_t int2rgb(u32 c)
     return (rgb_t){c >> 16, c >> 8, c};
 }
 
+/*
+ * SiliconNT: the console from the entry of m1n1 on, before there are a heap and page tables:
+ * what is printed is drawn on the framebuffer itself, next to what iBoot has drawn. Until
+ * mmu_init(); fb_reinit() goes on from there.
+ */
+void fb_init_early(void);
 void fb_init(bool clear);
 /*
  * SiliconNT: the console once more after fb_shutdown(), for the hypervisor to show why it has
  * stopped its guest when there is no host (src/hv/hv_stop.c). Nothing is taken from the heap,
  * which may have no room left by then: what is printed is drawn on the framebuffer itself,
- * which is slower. The screen is cleared. Returns false if m1n1 has not had a framebuffer
- * console since it started, so that nothing is mapped for one.
+ * which is slower. The screen is cleared. Returns false if the framebuffer has not been mapped
+ * since m1n1 started (fb_reinit()).
  */
 bool fb_init_unbuffered(void);
 void fb_shutdown(bool restore_logo);
+/*
+ * SiliconNT: the console on the framebuffer that cur_boot_args has now, with all that the
+ * console buffer still holds. The rest of the screen stays as it is, and the logo is taken from
+ * it again (fb_boot_logo()). Whoever changes the picture or the format of the framebuffer in
+ * place calls fb_erase_and_pause_console() first: what is on the screen until then is written
+ * back here otherwise. Nothing if there is no console.
+ */
 void fb_reinit(void);
+/* Takes the text off the screen and stops printing to it, until fb_reinit() prints it all again */
+void fb_erase_and_pause_console(void);
 void fb_update(void);
 void fb_set_active(bool active);
 
@@ -62,10 +77,10 @@ void fb_clear_direct(void);
 void fb_convert_direct(void);
 
 /*
- * SiliconNT: what iBoot has drawn, its logo, as fb_init() found it on the screen the first
- * time: the smallest rectangle that holds every pixel that is not black, unless that is half
- * the screen or more in either direction. The firmware draws it again where it was and hands
- * it to Windows (SiliconNT docs/design/display.md).
+ * SiliconNT: what iBoot has drawn, its logo, as the last fb_reinit() found it on the screen
+ * without the text of the console: the smallest rectangle that holds every pixel that is not
+ * black, unless that is half the screen or more in either direction. The firmware draws it again
+ * where it was and hands it to Windows (SiliconNT docs/design/display.md).
  */
 #define FB_BOOT_LOGO_VERSION 1
 struct fb_boot_logo {

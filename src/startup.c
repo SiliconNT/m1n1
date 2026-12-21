@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "../config.h"
+
 #include "adt.h"
 #include "chickens.h"
 #include "dockchannel_uart.h"
 #include "exception.h"
+#include "fb.h"
 #include "firmware.h"
 #include "smp.h"
 #include "string.h"
@@ -191,6 +194,11 @@ void _start_c(void *boot_args, void *base)
     else
         msr(TPIDR_EL1, cpu_id);
 
+#ifdef USE_FB
+    /* Before the UARTs, which m1n1 may wait for: where it stops is the last line on the screen */
+    fb_init_early();
+#endif
+
     int ret = uart_init();
     if (ret < 0) {
         debug_putc('!');
@@ -199,7 +207,7 @@ void _start_c(void *boot_args, void *base)
     /* Use Dockchannel as a secondary UART for now and ignore failure */
     dockchannel_uart_init();
 
-    uart_puts("Initializing");
+    printf("Initializing\n");
     get_device_info();
 
     printf("CPU init (MIDR: 0x%lx smp_id:0x%x)...\n", mrs(MIDR_EL1), smp_id());

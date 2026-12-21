@@ -117,7 +117,6 @@ void run_actions(__maybe_unused u64 lp_sip0)
         printf("Valid payload found\n");
         return;
     }
-    fb_set_active(true);
 
     printf("No valid payload found\n");
 
@@ -168,6 +167,12 @@ void m1n1_main(void)
         gxf_init();
     mcc_init();
     mmu_init();
+    /*
+     * SiliconNT: the console that fb_init_early() has put on the screen goes on, next to the
+     * logo that iBoot has drawn, until the firmware or a next stage gets the screen
+     * (SiliconNT docs/design/display.md)
+     */
+    fb_reinit();
     aic_init();
 #endif
     wdt_disable();
@@ -178,14 +183,6 @@ void m1n1_main(void)
     // Kick DCP to sleep, so dodgy monitors which cause reconnect cycles don't cause us to lose the
     // framebuffer.
     display_shutdown(DCP_SLEEP_IF_EXTERNAL);
-    // On idevice we need to always clear, because otherwise it looks scuffed on white devices
-    /*
-     * SiliconNT: the screen stays as iBoot left it, with no logo and no console of m1n1's
-     * (SiliconNT docs/design/display.md). What m1n1 prints comes onto it once m1n1 goes to the
-     * proxy (run_actions()) or stops its guest (hv_take_screen()). fb_init() also keeps a copy
-     * of iBoot's logo, which the loader hands to the firmware (fb_boot_logo()).
-     */
-    fb_init(!is_mac);
 #endif
 
     cpufreq_fixup();
