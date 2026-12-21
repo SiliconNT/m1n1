@@ -730,7 +730,7 @@ int display_init(void)
         return display_configure(NULL);
 #ifndef CHAINLOADING
     } else if (!has_notch && chip_id <= T8112 && firmware_sfw_in_range(V15_0B1, FW_MAX) &&
-               os_firmware.version < V15_0B1) {
+               firmware_os_in_range(FW_MIN, V15_0B1)) {
         printf("display: Internal display on t8103 or t8112 with Sequoia SFW, power cycling\n");
         display_needs_power_cycle = true;
         return display_configure(NULL);
