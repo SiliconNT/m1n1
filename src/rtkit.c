@@ -493,6 +493,23 @@ bool rtkit_start_ep(rtkit_dev_t *rtk, u8 ep)
     return true;
 }
 
+/*
+ * Takes the next management message of the handshake, waiting a second at most in all. What comes
+ * for another endpoint meanwhile is dropped: an SMC that was running already may still have its
+ * notifications turned on.
+ */
+static bool rtkit_recv_mgmt(rtkit_dev_t *rtk, struct asc_message *msg)
+{
+    u64 timeout = timeout_calculate(USEC_PER_SEC);
+
+    while (!timeout_expired(timeout)) {
+        if (asc_recv(rtk->asc, msg) && msg->msg1 == RTKIT_EP_MGMT)
+            return true;
+    }
+
+    return false;
+}
+
 bool rtkit_boot(rtkit_dev_t *rtk)
 {
     struct asc_message msg;
@@ -518,13 +535,8 @@ bool rtkit_boot(rtkit_dev_t *rtk)
         return false;
     }
 
-    if (!asc_recv_timeout(rtk->asc, &msg, USEC_PER_SEC)) {
+    if (!rtkit_recv_mgmt(rtk, &msg)) {
         rtkit_printf("did not receive HELLO\n");
-        return false;
-    }
-
-    if (msg.msg1 != RTKIT_EP_MGMT) {
-        rtkit_printf("expected HELLO but got message for EP 0x%x", msg.msg1);
         return false;
     }
 
@@ -565,15 +577,8 @@ bool rtkit_boot(rtkit_dev_t *rtk)
     bool has_oslog = false;
     bool got_epmap = false;
     while (!got_epmap) {
-        if (!asc_recv_timeout(rtk->asc, &msg, USEC_PER_SEC)) {
+        if (!rtkit_recv_mgmt(rtk, &msg)) {
             rtkit_printf("couldn't receive message while waiting for endpoint map\n");
-            return false;
-        }
-
-        if (msg.msg1 != RTKIT_EP_MGMT) {
-            rtkit_printf("expected management message while waiting for endpoint map but got "
-                         "message for endpoint 0x%x\n",
-                         msg.msg1);
             return false;
         }
 
