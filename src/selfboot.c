@@ -23,12 +23,14 @@
 #define AICTOGIC    "AICToGIC"
 #define COREMPIDR   "CoreMPIDR"
 #define BOOTLOGO    "BootLogo"
+#define PARTITION   "SiliconNTPartition"
+#define UEFIVARS    "UEFIVars"
 
 /* What comes between the image and the boot disk */
 static u64 after_image(const struct selfboot_layout *l)
 {
     return SELFBOOT_BOOTARGS_SIZE + SELFBOOT_AICMAP_SIZE + SELFBOOT_CPUMAP_SIZE +
-           ALIGN_UP(l->logo_size, SELFBOOT_PAGE);
+           ALIGN_UP(l->logo_size, SELFBOOT_PAGE) + SELFBOOT_PART_SIZE + SELFBOOT_VARS_SIZE;
 }
 
 /* Without base + size, which need not fit in 64 bits */
@@ -57,7 +59,8 @@ int selfboot_layout_init(struct selfboot_layout *l, u64 phys_base, const struct 
     if (l->mem_top < SELFBOOT_UEFI_REGION || l->phys_base > l->mem_top - SELFBOOT_UEFI_REGION ||
         l->image_base + after_image(l) > l->mem_top - SELFBOOT_UEFI_REGION) {
         printf("selfboot: guest RAM 0x%lx .. 0x%lx has no room for the device tree, the "
-               "boot arguments, the tables, iBoot's logo and the firmware's work area\n",
+               "boot arguments, the tables, iBoot's logo, the UEFI variables and the firmware's "
+               "work area\n",
                l->phys_base, l->mem_top);
         return -1;
     }
@@ -123,6 +126,8 @@ int selfboot_layout_image(struct selfboot_layout *l, u64 size)
     l->aicmap = l->bootargs + SELFBOOT_BOOTARGS_SIZE;
     l->cpumap = l->aicmap + SELFBOOT_AICMAP_SIZE;
     l->logo = l->cpumap + SELFBOOT_CPUMAP_SIZE;
+    l->part_uuid = l->logo + ALIGN_UP(l->logo_size, SELFBOOT_PAGE);
+    l->vars = l->part_uuid + SELFBOOT_PART_SIZE;
     l->disk_base = ALIGN_UP(l->bootargs + after_image(l), SELFBOOT_DISK_ALIGN);
     return 0;
 }
@@ -305,6 +310,10 @@ int selfboot_adt(void *dest, u32 size, const struct selfboot_layout *l)
     if (l->disk_size && add_range(dest, node, RAMDISK, l->disk_base, l->disk_size) < 0)
         return -1;
     if (add_range(dest, node, AICTOGIC, l->aicmap, l->aicmap_size) < 0)
+        return -1;
+    if (l->part_uuid_size && add_range(dest, node, PARTITION, l->part_uuid, l->part_uuid_size) < 0)
+        return -1;
+    if (l->vars_size && add_range(dest, node, UEFIVARS, l->vars, l->vars_size) < 0)
         return -1;
     /* Without a spare entry for it the firmware has no logo to draw, and starts all the same */
     if (l->logo_size)

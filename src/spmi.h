@@ -15,6 +15,12 @@ typedef struct spmi_dev spmi_dev_t;
 spmi_dev_t *spmi_init(const char *adt_node);
 void spmi_shutdown(spmi_dev_t *dev);
 
+/*
+ * For a controller somebody else was using: waits until the commands that are in it are done, and
+ * drops their replies. Nobody else may use it from before this call on.
+ */
+int spmi_take_over(spmi_dev_t *dev);
+
 int spmi_reg0_write(spmi_dev_t *dev, u8 addr, u8 value);
 
 int spmi_ext_read(spmi_dev_t *dev, u8 addr, u8 reg, u8 *bfr, size_t len);

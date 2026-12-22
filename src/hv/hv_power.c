@@ -19,7 +19,9 @@
  *    the shutdown flag as macOS sets it; then MBSE = off1. Without the flag off1 would
  *    restart the machine, so off1 is not sent if the flag cannot be set.
  *
- * The primary PMU is the node on /arm-io/nub-spmi* that is-primary.
+ * The primary PMU is the node on /arm-io/nub-spmi* that is-primary. The guest's driver for its
+ * SPMI controller may have been stopped with a command just sent and the reply not yet taken, in
+ * a bug check for one: that command is waited for and its reply dropped first (pmu_open()).
  *
  * Each returns only if the machine is still running: 0.5 s after the watchdog was set, 1 s
  * after off1, or at once when a step before off1 fails. Nothing becomes a restart instead:
@@ -100,6 +102,10 @@ static int pmu_open(struct pmu *pmu)
             pmu->spmi = spmi_init(path);
             if (!pmu->spmi)
                 return -1;
+            if (spmi_take_over(pmu->spmi) < 0) {
+                spmi_shutdown(pmu->spmi);
+                return -1;
+            }
             pmu->addr = addr;
             pmu->scratch = scratch;
             return 0;

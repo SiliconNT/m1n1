@@ -26,6 +26,8 @@ m1n1 occupies is not part of the memory the boot arguments describe:
     next page             the table of AIC lines and SPIs, one 16 KB page
     next page             the table of the MPIDRs of the cores, one 16 KB page
     next page             what iBoot has drawn on the screen, if anything
+    next page             the UUID of the partition SILICONNT, with --partition, one 16 KB page
+    next page             the file with the UEFI variables, with --partition, 2 MB
     next 2 MB boundary    the boot disk image, with --disk
     ...
     mem_top - 128 MB      the firmware's own work area: stack, hand-off blocks, DXE core
@@ -64,6 +66,15 @@ itself. m1n1 writes it after the table of the MPIDRs (P_FB_BOOT_LOGO, fb_boot_lo
 src/fb.c): where it was on the screen, its width and height, and its pixels. The firmware
 finds the address and the size in bytes in the entry BootLogo of /chosen/memory-map. A screen
 that was black gives no entry.
+
+The UEFI variables are in a file of the partition SILICONNT of the target's SSD,
+siliconnt-files/uefivars.bin. With --partition, the UUID of that partition, m1n1 reads the file
+(P_SELFBOOT_READ_VARS, selfboot_read_vars() of src/selfboot_files.c), with the same code it reads
+it with when it starts without a host. The firmware finds the address and the size in bytes in
+the entry UEFIVars of /chosen/memory-map; there is no such entry if there is no such file or
+neither of its two slots can be read. The entry SiliconNTPartition is there either way: the 16
+bytes the GPT has for the UUID of the partition, by which the firmware finds it to write the file.
+Without --partition there is neither entry, and what is changed of the variables is not kept.
 
 Before anything is written to the target, the script checks that these ranges fit in guest
 RAM, that the framebuffer lies outside it, that nothing iBoot listed in
@@ -113,7 +124,7 @@ guest has been left the script reports how far the top of m1n1's heap has moved,
 up in the stage 2 tables whether what m1n1 mapped is what it was to map.
 
 With --no-host as well, the script says in the command that it is not staying, and leaves
-once the command is sent. m1n1 then runs the guest as if it had read the two files from its
+once the command is sent. m1n1 then runs the guest as if it had read the files from its
 SSD itself, with no host: no virtual UART, no serial port for the firmware; PSCI SYSTEM_RESET
 and SYSTEM_OFF restart and power off the machine, and anything else the hypervisor cannot
 deal with is shown on its screen (src/hv/hv_stop.c). What happens is seen on the machine
@@ -132,7 +143,7 @@ the disk, such as the logs an answer file copies to it, is in that range of gues
 nowhere else. This is the same with both loaders.
 """
 import sys, os, pathlib, argparse, signal, struct, threading, hashlib, time, socket, select
-import secrets
+import secrets, uuid
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.append(str(HERE.parents[1] / "proxyclient"))
@@ -173,6 +184,11 @@ parser.add_argument("--wait-debugger", type=int, default=0, metavar="SECONDS",
 parser.add_argument("--disk", type=pathlib.Path,
                     help="the image of a disk with a GPT, put into guest memory after the boot "
                          "arguments for the firmware to register as a RAM disk")
+parser.add_argument("--partition", type=uuid.UUID, metavar="UUID",
+                    help="the UUID in the GPT of the partition SILICONNT of the target's SSD: "
+                         "m1n1 reads the UEFI variables from it, and the firmware is told which "
+                         "partition it is. Without it the firmware starts without its variables "
+                         "and does not keep what is changed")
 parser.add_argument("--xtrack", choices=("on", "off"), default="on",
                     help="execution tracking: scan the memory of the guest before it runs "
                          "(default), or do not")
@@ -229,6 +245,12 @@ AICMAP_SIZE = PAGE
 AICMAP_VERSION = 1
 # The table of the MPIDRs of the cores: SELFBOOT_CPUMAP_SIZE in src/selfboot.h
 CPUMAP_SIZE = PAGE
+# The UUID of the partition SILICONNT and its page: SELFBOOT_PART_UUID_SIZE, SELFBOOT_PART_SIZE in
+# src/selfboot.h
+PART_UUID_SIZE = 16
+PART_SIZE = PAGE
+# The file with the UEFI variables: SELFBOOT_VARS_SIZE in src/selfboot.h
+VARS_SIZE = 0x200000
 
 # The boot disk starts on a 2 MB boundary like the image. The firmware's pages are 4 KB,
 # and it is to reserve exactly the pages the disk lies in.
@@ -364,7 +386,9 @@ class Layout:
         self.cpumap = self.aicmap + AICMAP_SIZE
         self.logo = self.cpumap + CPUMAP_SIZE
         self.logo_size = logo_len
-        self.end = self.logo + align(logo_len)
+        self.part_uuid = self.logo + align(logo_len)
+        self.vars = self.part_uuid + PART_SIZE
+        self.end = self.vars + VARS_SIZE
         self.disk_base = align_up(self.end, DISK_ALIGN)
         self.disk_size = disk_len
         # top_of_kernel_data in the boot arguments: where what was put here ends
@@ -376,10 +400,12 @@ class Layout:
             ("boot arguments", self.bootargs, BOOTARGS_SIZE),
             ("AIC to GIC table", self.aicmap, AICMAP_SIZE),
             ("core MPIDR table", self.cpumap, CPUMAP_SIZE),
+            ("partition UUID", self.part_uuid, PART_SIZE),
+            ("UEFI variables", self.vars, VARS_SIZE),
             ("firmware work area", self.uefi_base, UEFI_REGION_SIZE),
         ]
         if disk_len:
-            self.used.insert(5, ("boot disk", self.disk_base, self.disk_size))
+            self.used.insert(7, ("boot disk", self.disk_base, self.disk_size))
         if logo_len:
             self.used.insert(5, ("iBoot's logo", self.logo, self.logo_size))
 
@@ -394,8 +420,8 @@ for name, base, size in layout.used:
     if base < layout.phys_base or base + size > layout.mem_top:
         problems.append(f"{name} does not fit in guest RAM")
 if layout.end > layout.uefi_base:
-    problems.append("the image, the boot arguments and the tables reach into the firmware "
-                    "work area")
+    problems.append("the image, the boot arguments, the tables and the UEFI variables reach "
+                    "into the firmware work area")
 elif layout.disk_size and layout.disk_base + layout.disk_size > layout.uefi_base:
     problems.append("the boot disk reaches into the firmware work area: there is room for "
                     f"{max(layout.uefi_base - layout.disk_base, 0) >> 20} MB")
@@ -770,6 +796,28 @@ chosen.random_seed = secrets.token_bytes(len(chosen.random_seed))
 u.push_adt()
 print(f"/chosen/random-seed: {len(chosen.random_seed)} new bytes from the host")
 
+def read_variables():
+    """Has m1n1 write the UUID of the partition SILICONNT to its page, and read the file with the
+    UEFI variables from that partition. Returns the bytes of each as the firmware is told them,
+    0 for one that is not there."""
+    if args.partition is None:
+        print("UEFI variables: no --partition, so the firmware starts without them and does not "
+              "keep what is changed")
+        return 0, 0
+    if not p.nvme_init():
+        sys.exit("The SSD controller did not come up: m1n1 has said why above. The guest has not "
+                 "run.")
+    try:
+        size = p.selfboot_read_vars(str(args.partition), layout.part_uuid, layout.vars)
+    finally:
+        p.nvme_shutdown()
+    if size < 0:
+        sys.exit("--partition: m1n1 has to be built with CHAINLOADING=1. The guest has not run.")
+    print(f"UEFI variables: 0x{size:x} bytes from partition {args.partition}")
+    return PART_UUID_SIZE, size
+
+part_uuid_size, vars_size = read_variables()
+
 # ---- --loader m1n1 -------------------------------------------------------------------
 
 # A stage 2 entry as hv_pt_walk() returns it (src/hv/hv_vm.c): PTE_VALID, and
@@ -870,7 +918,8 @@ def m1n1_hands_over_for_good():
     print(f"Handing over to m1n1 (P_SELFBOOT_RUN) for good: guest RAM from "
           f"0x{layout.phys_base:x}, image 0x{len(image):x} bytes, "
           f"disk 0x{layout.disk_size:x} bytes, no host")
-    p.selfboot_run(layout.phys_base, len(image), layout.disk_size, no_host=True)
+    p.selfboot_run(layout.phys_base, len(image), layout.disk_size, no_host=True,
+                   part_uuid_size=part_uuid_size, vars_size=vars_size)
     # Out of this machine before the port is closed
     iface.dev.flush()
     print("Sent. This script does not stay: from here on what happens is on the machine's "
@@ -976,7 +1025,8 @@ def m1n1_loads():
         timer.start()
     try:
         # Returns once the guest has been left, or at once if m1n1 does not enter it
-        ret = p.selfboot_run(layout.phys_base, len(image), layout.disk_size)
+        ret = p.selfboot_run(layout.phys_base, len(image), layout.disk_size,
+                             part_uuid_size=part_uuid_size, vars_size=vars_size)
     finally:
         run.over = True
         timer.cancel()
@@ -1126,6 +1176,10 @@ def load_firmware(hv, image, disk, layout):
     if layout.logo_size:
         p.fb_boot_logo(layout.logo)
         memory_map.BootLogo = (layout.logo, layout.logo_size)
+    if part_uuid_size:
+        memory_map.SiliconNTPartition = (layout.part_uuid, part_uuid_size)
+    if vars_size:
+        memory_map.UEFIVars = (layout.vars, vars_size)
     if disk is not None:
         load_disk(disk, layout.disk_base)
         # The size in bytes, not rounded: it is the size of the disk

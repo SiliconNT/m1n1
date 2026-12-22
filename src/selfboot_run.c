@@ -5,7 +5,7 @@
  * siliconnt/firmware/run_firmware.py or proxyclient/m1n1/hv/__init__.py (HV), and where it
  * differs from it.
  *
- * Everything that can fail for a reason outside m1n1 (the SSD, the two files, the layout)
+ * Everything that can fail for a reason outside m1n1 (the SSD, the files, the layout)
  * comes before the hypervisor is initialized, and m1n1 keeps the screen and its consoles
  * until nothing can fail any more.
  *
@@ -177,6 +177,11 @@ static void print_layout(const struct selfboot_layout *l)
     printf("  core MPIDR table   0x%lx .. 0x%lx\n", l->cpumap, l->cpumap + SELFBOOT_CPUMAP_SIZE);
     if (l->logo_size)
         printf("  iBoot's logo       0x%lx .. 0x%lx\n", l->logo, l->logo + l->logo_size);
+    if (l->part_uuid_size)
+        printf("  partition UUID     0x%lx .. 0x%lx\n", l->part_uuid,
+               l->part_uuid + l->part_uuid_size);
+    if (l->vars_size)
+        printf("  UEFI variables     0x%lx .. 0x%lx\n", l->vars, l->vars + l->vars_size);
     if (l->disk_size)
         printf("  boot disk          0x%lx .. 0x%lx\n", l->disk_base, l->disk_base + l->disk_size);
     printf("  firmware work area 0x%lx .. 0x%lx\n", l->uefi_base, l->mem_top);
@@ -203,7 +208,7 @@ static int selfboot_give_back(const iodev_usage_t *usage, enum hv_host host)
 }
 
 /*
- * The two files are in guest memory and the layout is complete. With a host, it talks to m1n1
+ * The files are in guest memory and the layout is complete. With a host, it talks to m1n1
  * over uartproxy_iodev.
  */
 static int selfboot_enter(struct selfboot_layout *l, enum hv_host host)
@@ -355,7 +360,8 @@ int selfboot_run(const char *part_uuid)
 
 #endif
 
-int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, enum hv_host host)
+int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, u64 part_uuid_size,
+                        u64 vars_size, enum hv_host host)
 {
     u64 lowest = (u64)heapblock_alloc(0) + selfboot_m1n1_heap(mem_size_actual);
     struct selfboot_layout l;
@@ -372,6 +378,8 @@ int selfboot_run_loaded(u64 phys_base, u64 image_size, u64 disk_size, enum hv_ho
         selfboot_layout_disk(&l, disk_size) < 0 ||
         (disk_size && selfboot_check_disk((void *)l.disk_base, disk_size) < 0))
         return -1;
+    l.part_uuid_size = part_uuid_size;
+    l.vars_size = vars_size;
 
     return selfboot_enter(&l, host);
 }

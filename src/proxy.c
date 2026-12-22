@@ -578,9 +578,9 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
         case P_SELFBOOT_RUN:
             /* args[3]: the host is not staying, and does not wait for this reply */
-            reply->retval =
-                selfboot_run_loaded(request->args[0], request->args[1], request->args[2],
-                                    request->args[3] ? HV_HOST_NONE : HV_HOST_CONNECTED);
+            reply->retval = selfboot_run_loaded(
+                request->args[0], request->args[1], request->args[2], request->args[4],
+                request->args[5], request->args[3] ? HV_HOST_NONE : HV_HOST_CONNECTED);
             break;
         case P_HV_AICMAP:
             reply->retval = hv_aicmap((struct hv_aicmap *)request->args[0]);
@@ -593,6 +593,11 @@ int proxy_process(ProxyRequest *request, ProxyReply *reply)
             break;
         case P_HV_CPUMAP:
             reply->retval = hv_cpumap((struct hv_cpumap *)request->args[0], request->args[1]);
+            break;
+        case P_SELFBOOT_READ_VARS:
+            reply->retval =
+                selfboot_read_vars((const char *)request->args[0], (void *)request->args[1],
+                                   (void *)request->args[2]);
             break;
 
         case P_FB_INIT:

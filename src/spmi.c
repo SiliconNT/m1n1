@@ -19,6 +19,9 @@
 #define SPMI_OPC_READ       0x60
 #define SPMI_OPC_ZERO_WRITE 0x80
 
+/* How long a command may take, from when it is sent until its reply is there */
+#define SPMI_REPLY_USEC 10000
+
 struct spmi_regs {
     size_t status_offset;
     size_t cmd_offset;
@@ -130,9 +133,26 @@ void spmi_shutdown(spmi_dev_t *dev)
     free(dev);
 }
 
+int spmi_take_over(spmi_dev_t *dev)
+{
+    uintptr_t status = dev->base + dev->regs->status_offset;
+
+    if (poll32(status, dev->regs->status_tx_empty_mask, dev->regs->status_tx_empty_mask,
+               SPMI_REPLY_USEC) < 0) {
+        printf("spmi: the commands that were there are not sent\n");
+        return -SPMI_ERR_UNKNOWN;
+    }
+
+    // the last one may still be on the bus: nothing in the status says so
+    udelay(SPMI_REPLY_USEC);
+    while (!(read32(status) & dev->regs->status_rx_empty_mask))
+        read32(dev->base + dev->regs->reply_offset);
+    return 0;
+}
+
 static int wait_rx_fifo(spmi_dev_t *dev)
 {
-    for (size_t i = 0; i < 1000; i++) {
+    for (size_t i = 0; i < SPMI_REPLY_USEC / 10; i++) {
         if (!(read32(dev->base + dev->regs->status_offset) & dev->regs->status_rx_empty_mask))
             return 0;
         udelay(10);

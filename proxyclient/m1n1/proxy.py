@@ -682,6 +682,7 @@ class M1N1Proxy(Reloadable):
     P_HV_STARTED_CPUS = 0xc17
     P_HV_CPU_ENTRY_COUNT = 0xc18
     P_HV_CPUMAP = 0xc19
+    P_SELFBOOT_READ_VARS = 0xc1a
 
     P_FB_INIT = 0xd00
     P_FB_SHUTDOWN = 0xd01
@@ -1194,14 +1195,24 @@ class M1N1Proxy(Reloadable):
         return self.request(self.P_HV_SET_GENTER_TRAP, enabled)
     def hv_xtrack(self):
         return self.request(self.P_HV_XTRACK)
-    def selfboot_run(self, phys_base, image_size, disk_size, no_host=False):
+    def selfboot_run(self, phys_base, image_size, disk_size, no_host=False, part_uuid_size=0,
+                     vars_size=0):
         """selfboot_run_loaded() of src/selfboot_run.c. With no_host the host is not staying:
-        m1n1 runs the guest as if it had read the two files itself, and nothing waits for
+        m1n1 runs the guest as if it had read the files itself, and nothing waits for
         the reply, which comes only if the guest is not entered."""
         if no_host:
             return self.request(self.P_SELFBOOT_RUN, phys_base, image_size, disk_size, 1,
-                                no_reply=True)
-        return self.request(self.P_SELFBOOT_RUN, phys_base, image_size, disk_size, signed=True)
+                                part_uuid_size, vars_size, no_reply=True)
+        return self.request(self.P_SELFBOOT_RUN, phys_base, image_size, disk_size, 0,
+                            part_uuid_size, vars_size, signed=True)
+    def selfboot_read_vars(self, part_uuid, part_uuid_dest, vars_dest):
+        """selfboot_read_vars() of src/selfboot_files.c: writes the UUID of the partition, given
+        as text, to part_uuid_dest as the 16 bytes the GPT has for it, and reads the file with
+        the UEFI variables from it to vars_dest, which needs room for 2 MB. Returns how many
+        bytes are there, 0 if there are none to be read, or -1 if this m1n1 cannot read files.
+        For between nvme_init() and nvme_shutdown()."""
+        return self.request(self.P_SELFBOOT_READ_VARS, part_uuid, part_uuid_dest, vars_dest,
+                            signed=True)
     def hv_aicmap(self, dest):
         """hv_aicmap() of src/hv/hv_layout.c: writes the table of AIC lines and SPIs to dest,
         which needs room for 3960 bytes. Returns its size in bytes, or -1 if there is none

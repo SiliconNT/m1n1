@@ -158,6 +158,7 @@ typedef enum {
     P_HV_STARTED_CPUS,
     P_HV_CPU_ENTRY_COUNT,
     P_HV_CPUMAP,
+    P_SELFBOOT_READ_VARS,
 
     P_FB_INIT = 0xd00,
     P_FB_SHUTDOWN,
