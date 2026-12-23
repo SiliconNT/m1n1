@@ -41,6 +41,7 @@ static struct {
 
     bool initialized;
     bool active;
+    bool mapped; /* the page tables have the framebuffer (fb_map()) */
 } console;
 
 extern u8 _binary_build_bootlogo_48_bin_start[];
@@ -75,7 +76,10 @@ struct image orig_logo;
 
 void fb_update(void)
 {
-    /* Without a copy in the heap (fb_init_unbuffered()) everything is on the screen already */
+    /*
+     * Without a copy in the heap (fb_init_early(), fb_init_unbuffered()) everything is on the
+     * screen already
+     */
     if (fb.ptr != fb.hwptr)
         memcpy128(fb.hwptr, fb.ptr, fb.size);
 }
@@ -295,6 +299,16 @@ static void fb_putbyte(u8 c)
             fb_set_pixel(x + j, y + i, font_get_pixel(c, j, i));
 }
 
+static void fb_clear_console(void)
+{
+    for (u32 row = 0; row < console.cursor.max_row; ++row)
+        fb_clear_font_row(row);
+
+    console.cursor.col = 0;
+    console.cursor.row = 0;
+    fb_update();
+}
+
 static void fb_putchar(u8 c)
 {
     if (c == '\r') {
@@ -315,8 +329,13 @@ static void fb_putchar(u8 c)
         console.cursor.col = 0;
     }
 
-    if (console.cursor.row == console.cursor.max_row)
-        fb_console_scroll(1);
+    if (console.cursor.row == console.cursor.max_row) {
+        /* Without caches it takes too long to move all of the text: from the top again */
+        if (console.mapped)
+            fb_console_scroll(1);
+        else
+            fb_clear_console();
+    }
 }
 
 void fb_console_scroll(u32 n)
@@ -343,11 +362,20 @@ void fb_console_reserve_lines(u32 n)
     fb_update();
 }
 
+/*
+ * Between mmu_init() and fb_reinit() the framebuffer is not mapped, or cached: what is printed
+ * there waits in the console buffer
+ */
+static bool fb_console_can_write(void)
+{
+    return console.initialized && console.active && (console.mapped || !mmu_active());
+}
+
 ssize_t fb_console_write(const char *bfr, size_t len)
 {
     ssize_t wrote = 0;
 
-    if (!console.initialized || !console.active)
+    if (!fb_console_can_write())
         return 0;
 
     while (len--) {
@@ -362,7 +390,7 @@ ssize_t fb_console_write(const char *bfr, size_t len)
 
 static bool fb_console_iodev_can_write(__always_unused void *opaque)
 {
-    return console.initialized && console.active;
+    return fb_console_can_write();
 }
 
 static ssize_t fb_console_iodev_write(__always_unused void *opaque, const void *buf, size_t len)
@@ -381,14 +409,13 @@ struct iodev iodev_fb = {
     .lock = SPINLOCK_INIT,
 };
 
-static void fb_clear_console(void)
+void fb_erase_and_pause_console(void)
 {
-    for (u32 row = 0; row < console.cursor.max_row; ++row)
-        fb_clear_font_row(row);
+    if (!console.initialized)
+        return;
 
-    console.cursor.col = 0;
-    console.cursor.row = 0;
-    fb_update();
+    console.active = false;
+    fb_clear_console();
 }
 
 void fb_clear_direct(void)
@@ -428,7 +455,7 @@ static bool fb_is_black(u32 x, u32 y)
     return !(c.r | c.g | c.b);
 }
 
-/* From the copy of the screen, before m1n1 draws anything */
+/* From the copy of the screen, while nothing of m1n1's is on it */
 static void fb_save_boot_logo(void)
 {
     u32 left = fb.width, top = fb.height, right = 0, bottom = 0;
@@ -480,27 +507,24 @@ u64 fb_boot_logo(struct fb_boot_logo *dest)
     return sizeof(*dest) + bytes;
 }
 
-static void fb_setup(bool clear, bool unbuffered)
+static void fb_map(void)
 {
-    void *custom_128, *custom_256;
+    size_t fb_size = cur_boot_args.video.stride * cur_boot_args.video.height;
+
+    mmu_add_mapping(cur_boot_args.video.base, cur_boot_args.video.base, ALIGN_UP(fb_size, 0x4000),
+                    MAIR_IDX_NORMAL_NC, PERM_RW);
+    console.mapped = true;
+}
+
+/* What the framebuffer is, and where on it the console goes */
+static void fb_layout(void)
+{
     fb.hwptr = (void *)cur_boot_args.video.base;
     fb.stride = cur_boot_args.video.stride / 4;
     fb.width = cur_boot_args.video.width;
     fb.height = cur_boot_args.video.height;
     fb.depth = cur_boot_args.video.depth & FB_DEPTH_MASK;
     fb.size = cur_boot_args.video.stride * cur_boot_args.video.height;
-    printf("fb init: %dx%d (%d) [s=%d] @%p\n", fb.width, fb.height, fb.depth, fb.stride, fb.hwptr);
-
-    if (unbuffered) {
-        /* Mapped by the fb_init() of when m1n1 started */
-        fb.ptr = fb.hwptr;
-    } else {
-        mmu_add_mapping(cur_boot_args.video.base, cur_boot_args.video.base,
-                        ALIGN_UP(fb.size, 0x4000), MAIR_IDX_NORMAL_NC, PERM_RW);
-
-        fb.ptr = malloc(fb.size);
-        memcpy(fb.ptr, fb.hwptr, fb.size);
-    }
 
     // This is the touchbar, make everything tiny
     if (chip_id == T8012) {
@@ -534,6 +558,30 @@ static void fb_setup(bool clear, bool unbuffered)
         console.cursor.max_col = (fb.width / console.font.width);
         console.margin.rows = 0;
         console.margin.cols = 0;
+    }
+}
+
+void fb_init_early(void)
+{
+    fb_layout();
+    fb.ptr = fb.hwptr;
+    console.initialized = true;
+    console.active = true;
+}
+
+/* After fb_map() */
+static void fb_setup(bool clear, bool unbuffered)
+{
+    void *custom_128, *custom_256;
+
+    fb_layout();
+    printf("fb init: %dx%d (%d) [s=%d] @%p\n", fb.width, fb.height, fb.depth, fb.stride, fb.hwptr);
+
+    if (unbuffered) {
+        fb.ptr = fb.hwptr;
+    } else {
+        fb.ptr = malloc(fb.size);
+        memcpy128(fb.ptr, fb.hwptr, fb.size);
     }
 
     console.initialized = true;
@@ -577,12 +625,13 @@ static void fb_setup(bool clear, bool unbuffered)
 
 void fb_init(bool clear)
 {
+    fb_map();
     fb_setup(clear, false);
 }
 
 bool fb_init_unbuffered(void)
 {
-    if (!fb.hwptr || fb.hwptr != (void *)cur_boot_args.video.base)
+    if (!console.mapped || fb.hwptr != (void *)cur_boot_args.video.base)
         return false;
     fb_setup(true, true);
     return true;
@@ -600,8 +649,7 @@ void fb_shutdown(bool restore_logo)
     if (!console.initialized)
         return;
 
-    console.active = false;
-    fb_clear_console();
+    fb_erase_and_pause_console();
     if (restore_logo) {
         fb_restore_logo();
         free(orig_logo.ptr);
@@ -617,7 +665,19 @@ void fb_reinit(void)
     if (!console.initialized)
         return;
 
-    fb_shutdown(false);
-    fb_init(true);
-    fb_display_logo();
+    /* First, for the text that fb_init_early() has put on the screen to be erased */
+    fb_map();
+    if (console.active)
+        fb_erase_and_pause_console();
+    if (fb.ptr != fb.hwptr)
+        free(fb.ptr);
+
+    free(orig_logo.ptr);
+    orig_logo.ptr = NULL;
+    free(boot_logo.pixels);
+    boot_logo.pixels = NULL;
+    fb_setup(false, false);
+
+    iodev_reset_rp(IODEV_FB);
+    fb_set_active(true);
 }

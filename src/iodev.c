@@ -174,6 +174,59 @@ static void _iodev_console_write_helper(iodev_id_t iod, char prefix, const void 
     iodevs[iod]->ops->write(iodevs[iod]->opaque, buf, length);
 }
 
+/* What the iodev has not had of the console buffer, then buf */
+static void iodev_console_write_dev(iodev_id_t id, const void *buf, size_t length)
+{
+    if (!iodevs[id])
+        return;
+
+    if (!(iodevs[id]->usage & USAGE_CONSOLE)) {
+        /* Drop buffer */
+        con_rp[id] = con_wp + length;
+        return;
+    }
+
+    if (!iodev_can_write(id))
+        return;
+
+    if (con_wp > CONSOLE_BUFFER_SIZE)
+        con_rp[id] = max(con_wp - CONSOLE_BUFFER_SIZE, con_rp[id]);
+
+    dprintf("  rp=%d\n", con_rp[id]);
+    // Flush existing buffer to device if possible
+    while (con_rp[id] < con_wp) {
+        size_t buf_rp = con_rp[id] % CONSOLE_BUFFER_SIZE;
+        size_t block = min(con_wp - con_rp[id], CONSOLE_BUFFER_SIZE - buf_rp);
+
+        dprintf("  write buf %d\n", block);
+        ssize_t ret = iodev_write(id, &con_buf[buf_rp], block);
+
+        if (ret <= 0)
+            return;
+
+        con_rp[id] += ret;
+    }
+
+    const u8 *p = buf;
+    size_t wrote = 0;
+
+    // Write the current buffer
+    while (wrote < length) {
+        ssize_t ret = iodev_write(id, p, length - wrote);
+
+        if (ret <= 0)
+            return;
+
+        con_rp[id] += ret;
+        wrote += ret;
+        p += ret;
+    }
+}
+
+/*
+ * The screen comes first: a UART that takes nothing more is waited for without end, and what
+ * m1n1 printed last is on the screen by then
+ */
 void iodev_console_write(const void *buf, size_t length)
 {
     bool do_lock = mmu_active();
@@ -192,9 +245,9 @@ void iodev_console_write(const void *buf, size_t length)
      * itself when it is stuck (usb_dwc3_handle_events())
      */
     if (in_iodev) {
+        _iodev_console_write_helper(IODEV_FB, '+', buf, length);
         _iodev_console_write_helper(IODEV_UART, '+', buf, length);
         _iodev_console_write_helper(IODEV_DOCKCHANNEL_UART, '+', buf, length);
-        _iodev_console_write_helper(IODEV_FB, '+', buf, length);
 
         if (do_lock)
             spin_unlock(&console_lock);
@@ -203,54 +256,10 @@ void iodev_console_write(const void *buf, size_t length)
     in_iodev++;
 
     dprintf("  iodev_console_write() wp=%d\n", con_wp);
-    for (iodev_id_t id = 0; id < IODEV_NUM; id++) {
-        if (!iodevs[id])
-            continue;
-
-        if (!(iodevs[id]->usage & USAGE_CONSOLE)) {
-            /* Drop buffer */
-            con_rp[id] = con_wp + length;
-            continue;
-        }
-
-        if (!iodev_can_write(id))
-            continue;
-
-        if (con_wp > CONSOLE_BUFFER_SIZE)
-            con_rp[id] = max(con_wp - CONSOLE_BUFFER_SIZE, con_rp[id]);
-
-        dprintf("  rp=%d\n", con_rp[id]);
-        // Flush existing buffer to device if possible
-        while (con_rp[id] < con_wp) {
-            size_t buf_rp = con_rp[id] % CONSOLE_BUFFER_SIZE;
-            size_t block = min(con_wp - con_rp[id], CONSOLE_BUFFER_SIZE - buf_rp);
-
-            dprintf("  write buf %d\n", block);
-            ssize_t ret = iodev_write(id, &con_buf[buf_rp], block);
-
-            if (ret <= 0)
-                goto next_dev;
-
-            con_rp[id] += ret;
-        }
-
-        const u8 *p = buf;
-        size_t wrote = 0;
-
-        // Write the current buffer
-        while (wrote < length) {
-            ssize_t ret = iodev_write(id, p, length - wrote);
-
-            if (ret <= 0)
-                goto next_dev;
-
-            con_rp[id] += ret;
-            wrote += ret;
-            p += ret;
-        }
-
-    next_dev:;
-    }
+    iodev_console_write_dev(IODEV_FB, buf, length);
+    for (iodev_id_t id = 0; id < IODEV_NUM; id++)
+        if (id != IODEV_FB)
+            iodev_console_write_dev(id, buf, length);
 
     // Update console buffer
 

@@ -416,7 +416,7 @@ int display_configure(const char *config)
     return 0;
 #endif
 
-    if (os_firmware.version >= V15_0B1) {
+    if (firmware_os_in_range(V15_0B1, V_UNKNOWN)) {
         printf("display: Unsupported firmware version %s, skipping configuration\n",
                os_firmware.string);
         return 0;
@@ -595,6 +595,7 @@ int display_configure(const char *config)
     if (fb_pa != cur_boot_args.video.base || cur_boot_args.video.stride != stride ||
         cur_boot_args.video.width != tbest.width || cur_boot_args.video.height != tbest.height ||
         cur_boot_args.video.depth != 30) {
+        fb_erase_and_pause_console();
         cur_boot_args.video.base = fb_pa;
         cur_boot_args.video.stride = stride;
         cur_boot_args.video.width = tbest.width;
@@ -664,6 +665,7 @@ static int display_set_bgra(void)
         return ret;
 
     /* What iBoot has drawn is in the old format: its logo stays on the screen */
+    fb_erase_and_pause_console();
     fb_convert_direct();
 
     // See display_configure()
@@ -721,11 +723,14 @@ int display_init(void)
     } else if ((!(cur_boot_args.video.depth & FB_DEPTH_FLAG_RETINA)) && is_mac) {
         printf("display: Internal display with non-retina flag, assuming Sonoma bug and "
                "reconfiguring\n");
-        fb_clear_direct(); // Old m1n1 stage1 ends up with an ugly logo situation, clear it.
+        // Old m1n1 stage1 ends up with an ugly logo situation, clear it.
+        fb_erase_and_pause_console();
+        fb_clear_direct();
+        fb_reinit();
         return display_configure(NULL);
 #ifndef CHAINLOADING
     } else if (!has_notch && chip_id <= T8112 && firmware_sfw_in_range(V15_0B1, FW_MAX) &&
-               os_firmware.version < V15_0B1) {
+               firmware_os_in_range(FW_MIN, V15_0B1)) {
         printf("display: Internal display on t8103 or t8112 with Sequoia SFW, power cycling\n");
         display_needs_power_cycle = true;
         return display_configure(NULL);
